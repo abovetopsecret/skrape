@@ -58,6 +58,16 @@ describe('syncClassroom', () => {
     expect(summary.counts['no-video']).toBe(1);
   });
 
+  it('still writes a file for lessons with no transcript, without clobbering a real one', async () => {
+    await syncClassroom({ slug: 'demo', outDir, db, fetcher });
+    const files = await readdir(join(outDir, 'transcripts', 'course-one'));
+    expect(files.sort()).toEqual(['00-with-video.md', '01-no-video.md', '02-bad-video.md']);
+    const { readFile } = await import('node:fs/promises');
+    expect(await readFile(join(outDir, 'transcripts', 'course-one', '01-no-video.md'), 'utf-8')).toContain('no video');
+    await syncClassroom({ slug: 'demo', outDir, db, fetcher });
+    expect(await readFile(join(outDir, 'transcripts', 'course-one', '00-with-video.md'), 'utf-8')).toContain('word0');
+  });
+
   it('records an uncaptioned video as unavailable with a reason, never dropping it', async () => {
     const summary = await syncClassroom({ slug: 'demo', outDir, db, fetcher });
     expect(summary.counts.unavailable).toBe(1);
@@ -329,9 +339,60 @@ describe('syncClassroom — resume is per output folder', () => {
       const summary = await syncClassroom({ slug: 'demo', outDir: second, db, fetcher });
       expect(summary.counts.ok).toBe(1);
       expect(summary.counts.skipped).toBe(0);
-      expect(await readdir(join(second, 'transcripts', 'course-one'))).toHaveLength(1);
+      expect(await readdir(join(second, 'transcripts', 'course-one'))).toContain('00-with-video.md');
     } finally {
       db.close();
     }
+  });
+});
+
+describe('syncClassroom — coverage against Skool totals', () => {
+  const withTotals = (courses: object[], numCourses: number, numModules: number): Fetcher => ({
+    async getPage(url) {
+      if (url.endsWith('/classroom')) {
+        return `<script id="__NEXT_DATA__">${JSON.stringify({ props: { pageProps: {
+          allCourses: courses, currentGroup: { metadata: { numCourses, numModules } } } } })}</script>`;
+      }
+      return fetcher.getPage(url);
+    },
+  });
+  let db: Db;
+  let outDir: string;
+  beforeEach(async () => {
+    db = openDb(':memory:');
+    outDir = await mkdtemp(join(tmpdir(), 'skool-cov-'));
+  });
+  afterEach(() => db.close());
+
+  it('is complete only when every lesson Skool lists has a file on disk', async () => {
+    const open = [{ id: 'c1', metadata: { title: 'Course One', hasAccess: 1 } }];
+    const summary = await syncClassroom({ slug: 'demo', outDir, db, fetcher: withTotals(open, 1, 3) });
+    expect(summary.coverage).toMatchObject({ expectedLessons: 3, saved: 3, complete: true });
+    const { readFile } = await import('node:fs/promises');
+    expect(await readFile(join(outDir, 'COVERAGE.md'), 'utf-8')).toMatch(/\*\*Complete\.\*\*/);
+  });
+
+  it('flags a locked course as INCOMPLETE and names it in COVERAGE.md', async () => {
+    const courses = [
+      { id: 'c1', metadata: { title: 'Course One', hasAccess: 1 } },
+      { id: 'c2', metadata: { title: 'Locked Vault', hasAccess: 0 } },
+    ];
+    const summary = await syncClassroom({ slug: 'demo', outDir, db, fetcher: withTotals(courses, 2, 9) });
+    expect(summary.coverage).toMatchObject({ expectedLessons: 9, saved: 3, lockedCourses: ['Locked Vault'], complete: false });
+    const { readFile } = await import('node:fs/promises');
+    const report = await readFile(join(outDir, 'COVERAGE.md'), 'utf-8');
+    expect(report).toMatch(/INCOMPLETE/);
+    expect(report).toMatch(/- Locked Vault/);
+  });
+
+  it('flags courses Skool counts but the classroom never showed', async () => {
+    const open = [{ id: 'c1', metadata: { title: 'Course One', hasAccess: 1 } }];
+    const summary = await syncClassroom({ slug: 'demo', outDir, db, fetcher: withTotals(open, 4, 3) });
+    expect(summary.coverage.complete).toBe(false);
+  });
+
+  it('is never complete when Skool gave no totals (it falls back to /about, which fails here)', async () => {
+    const summary = await syncClassroom({ slug: 'demo', outDir, db, fetcher });
+    expect(summary.coverage).toMatchObject({ expectedLessons: null, complete: false });
   });
 });

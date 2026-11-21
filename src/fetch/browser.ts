@@ -1,5 +1,17 @@
 import type { Fetcher } from '../types.js';
 import { browserLaunchOptions } from '../auth/session.js';
+import { HttpStatusError } from '../media/resources.js';
+
+type Context = {
+  newPage(): Promise<{
+    goto(url: string, opts: object): Promise<unknown>;
+    content(): Promise<string>;
+    close(): Promise<void>;
+  }>;
+  request: {
+    post(url: string, opts: object): Promise<{ ok(): boolean; status(): number; text(): Promise<string> }>;
+  };
+};
 
 /**
  * Playwright-backed fallback. Playwright is imported dynamically so that users
@@ -13,11 +25,7 @@ export class BrowserFetcher implements Fetcher {
 
   constructor(private readonly profileDir: string) {}
 
-  private async ensureContext(): Promise<{ newPage(): Promise<{
-    goto(url: string, opts: object): Promise<unknown>;
-    content(): Promise<string>;
-    close(): Promise<void>;
-  }> }> {
+  private async ensureContext(): Promise<Context> {
     if (this.closed) {
       throw new Error('BrowserFetcher is closed, cannot open a new context after close()');
     }
@@ -37,11 +45,22 @@ export class BrowserFetcher implements Fetcher {
         throw error;
       }
     }
-    return this.context as { newPage(): Promise<{
-      goto(url: string, opts: object): Promise<unknown>;
-      content(): Promise<string>;
-      close(): Promise<void>;
-    }> };
+    return this.context as Context;
+  }
+
+  /**
+   * Ask Skool for a signed download URL for an uploaded lesson file. It must be a POST; a GET
+   * returns nothing. Runs through the context's request API, so it carries the session cookies,
+   * and a throttled reply shows its real status (429) instead of a CORS "Failed to fetch".
+   */
+  async signFile(fileId: string): Promise<string> {
+    const context = await this.ensureContext();
+    const response = await context.request.post(
+      `https://api2.skool.com/files/${encodeURIComponent(fileId)}/download-url?expire=28800`,
+      { headers: { origin: 'https://www.skool.com', referer: 'https://www.skool.com/' } },
+    );
+    if (!response.ok()) throw new HttpStatusError(response.status(), 'asking Skool for the download link');
+    return response.text();
   }
 
   async getPage(url: string): Promise<string> {

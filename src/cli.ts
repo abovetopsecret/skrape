@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import './quiet.js';
 import { createRequire } from 'node:module';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { styleText } from 'node:util';
 import { Command } from 'commander';
 import { HttpFetcher } from './fetch/http.js';
@@ -11,6 +11,7 @@ import { openDb } from './store/db.js';
 import { syncClassroom } from './sync.js';
 import { formatSummary, type Paint } from './tui/summary.js';
 import { revealOutputFolder } from './tui/reveal.js';
+import { updateNotice } from './update.js';
 import { OUTCOME_STYLE, displayPath, formatDuration } from './tui/theme.js';
 import { login, profileDir, dbPath, defaultOutRoot, ensureRoot, isLoggedIn } from './auth/session.js';
 
@@ -41,7 +42,14 @@ program
   .description('Sign in to Skool once; the session is reused by later runs')
   .action(async () => {
     console.log('A browser window is opening. Sign in to Skool there (Ctrl+C to cancel)…');
-    await login();
+    try {
+      await login();
+    } catch (error) {
+      if (!/has been closed/.test((error as Error).message)) throw error;
+      console.error(`${paint('yellow', '⚠')} The sign-in window closed before you signed in. Run skrape login again.`);
+      process.exitCode = 1;
+      return;
+    }
     console.log(`${paint('green', '✓')} Signed in. Future runs reuse this session.`);
   });
 
@@ -51,8 +59,9 @@ program
   .option('-o, --out <dir>', 'output directory', defaultOutRoot())
   .option('-c, --concurrency <n>', 'parallel requests', '4')
   .option('--videos', 'also download every lesson video (needs yt-dlp)')
-  .description('Pull a community classroom to disk as transcripts (and optionally videos)')
-  .action(async (slug: string, options: { out: string; concurrency: string; videos?: boolean }) => {
+  .option('--resources', 'also save files attached to lessons (PDFs, zips, ...)')
+  .description('Pull a community classroom to disk as transcripts (and optionally videos and attachments)')
+  .action(async (slug: string, options: { out: string; concurrency: string; videos?: boolean; resources?: boolean }) => {
     const concurrency = parseConcurrency(options.concurrency);
     if (concurrency === null) {
       console.error(
@@ -67,10 +76,19 @@ program
     const outDir = join(resolve(options.out), slug);
     const db = openDb(dbPath());
     const browser = new BrowserFetcher(profileDir());
-    const fetcher = new ResilientFetcher(new HttpFetcher(), async () => browser, isLoggedIn);
+    // The browser is the logged-in fallback. If Skool shows it signed out too, say so plainly
+    // instead of failing later on a payload that's only missing because of the login.
+    const signedIn = {
+      async getPage(url: string) {
+        const html = await browser.getPage(url);
+        if (new URL(url).hostname.endsWith('skool.com') && !isLoggedIn(html)) throw new SignedOutError();
+        return html;
+      },
+    };
+    const fetcher = new ResilientFetcher(new HttpFetcher(), async () => signedIn, isLoggedIn);
 
     const startedAt = Date.now();
-    console.log(`${paint('bold', '◆ skrape')} ${paint('dim', `syncing skool.com/${slug}${options.videos ? ' · with videos' : ''}`)}\n`);
+    console.log(`${paint('bold', '◆ skrape')} ${paint('dim', `syncing skool.com/${slug}${options.videos ? ' · with videos' : ''}${options.resources ? ' · with attachments' : ''}`)}\n`);
     try {
       const summary = await syncClassroom({
         slug,
@@ -79,6 +97,10 @@ program
         fetcher,
         concurrency,
         videos: options.videos,
+        signFile: options.resources ? (fileId) => browser.signFile(fileId) : undefined,
+        onResource: (name, error) => console.log(error
+          ? `${paint('red', '✗')} attachment  ${name.slice(0, 60)}  ${paint('dim', error)}`
+          : `${paint('green', '↓')} attachment  ${name.slice(0, 60)}`),
         onProgress: (event) => {
           const style = OUTCOME_STYLE[event.outcome];
           const counter = `${event.done}/${event.total}`.padStart(String(event.total).length * 2 + 1);
@@ -88,6 +110,8 @@ program
 
       console.log('');
       for (const line of formatSummary(summary, displayPath(outDir), paint)) console.log(line);
+      // Scripts and agents read the exit code, not the colours: a partial copy is not a success.
+      if (!summary.coverage.complete) process.exitCode = 2;
       console.log(paint('dim', `Finished in ${formatDuration(Date.now() - startedAt)}`));
       console.log(paint('dim', 'Browse it: skrape library'));
       if (fetcher.escalatedRoutes.size > 0) {
@@ -95,7 +119,9 @@ program
       }
     } catch (error) {
       console.error(`\n${paint('red', '✗ Sync failed:')} ${(error as Error).message}`);
-      if ((error as Error).message.includes('HTTP 404')) {
+      if (error instanceof SignedOutError) {
+        // The message already says what to do.
+      } else if ((error as Error).message.includes('HTTP 404')) {
         console.error(`No classroom at skool.com/${slug}. Check the slug (the part after skool.com/).`);
       } else if (fetcher.escalatedRoutes.size > 0) {
         console.error(
@@ -151,7 +177,18 @@ program
  * The TUI module is dynamically imported so plain subcommand invocations
  * never pay for loading ink/react.
  */
+class SignedOutError extends Error {
+  constructor() {
+    super('Skool says you are signed out. Run: skrape login');
+  }
+}
+
 async function main(): Promise<void> {
+  if (!process.env.SKRAPE_NO_UPDATE_CHECK) {
+    await ensureRoot();
+    const notice = await updateNotice(version, join(dirname(dbPath()), 'update-check.json'));
+    if (notice) console.error(paint('yellow', `↑ ${notice}\n`));
+  }
   if (process.argv.length <= 2) {
     const { runGuidedFlow } = await import('./tui/run.js');
     await runGuidedFlow();

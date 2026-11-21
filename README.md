@@ -100,6 +100,7 @@ The underlying subcommands work directly too, without the guided flow:
     skrape sync <slug>                # slug is the part after skool.com/
     skrape sync <slug> -o ~/notes -c 4  # custom output dir / concurrency
     skrape sync <slug> --videos       # transcripts + every lesson video
+    skrape sync <slug> --resources    # transcripts + files attached to lessons (PDFs, zips…)
     skrape library                    # browse it all in a local web UI
 
 ### Building from source
@@ -144,8 +145,10 @@ run the command.
   only you interact with.
 - Doesn't download videos unless you ask it to (`--videos`, or **Transcripts + videos**
   in the guided flow).
-- Doesn't download lesson `resources`: those are links to outside docs
-  (Google Docs, etc.), not files hosted on Skool.
+- Doesn't download lesson attachments unless you ask it to (`--resources`). With it,
+  files uploaded to Skool land in `resources/<course>/`, once each, and re-runs only fetch
+  new ones. Attachments that are links (Google Docs, etc.) are listed in `resources/LINKS.md`.
+  Downloads are spaced out because Skool starts refusing after a couple hundred quick ones.
 - Doesn't transcribe video hosts it doesn't recognize. Those lessons show up
   in the summary as not transcribed, with a reason.
 

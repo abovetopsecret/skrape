@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseCourseList, parseCourseTree, parseResources, descriptionText } from '../../src/discover/skool.js';
+import { listClassroom, parseCourseList, parseCourseTree, parseResources, parseTotals, descriptionText } from '../../src/discover/skool.js';
 import { PayloadParseError } from '../../src/fetch/nextdata.js';
 
 const courseListPayload = {
@@ -41,27 +41,36 @@ describe('parseCourseTree', () => {
   it('flattens nested lessons in document order', () => {
     const { items } = parseCourseTree(treePayload, 'My Course');
     const titles = items.map((i) => i.title);
-    expect(titles).toEqual(['Section One', 'First Lesson', 'Second Lesson']);
+    // 'Section One' is a folder, not a lesson: it labels its children instead of being counted.
+    expect(titles).toEqual(['First Lesson', 'Second Lesson']);
   });
 
   it('assigns sequential indexes for stable filenames', () => {
-    expect(parseCourseTree(treePayload, 'My Course').items.map((i) => i.index)).toEqual([0, 1, 2]);
+    expect(parseCourseTree(treePayload, 'My Course').items.map((i) => i.index)).toEqual([0, 1]);
   });
 
   it('records the parent section on nested lessons', () => {
     const { items } = parseCourseTree(treePayload, 'My Course');
-    expect(items[0]!.section).toBeNull();
+    expect(items[0]!.section).toBe('Section One');
     expect(items[1]!.section).toBe('Section One');
   });
 
+  it('keeps a node with children as a lesson when it has its own video', () => {
+    const payload = { props: { pageProps: { course: { children: [
+      { course: { id: 'v', metadata: { title: 'Intro', videoLink: 'https://www.loom.com/share/x' } },
+        children: [{ course: { id: 'c', metadata: { title: 'Child' } }, children: [] }] },
+    ] } } } };
+    expect(parseCourseTree(payload, 'C').items.map((i) => i.title)).toEqual(['Intro', 'Child']);
+  });
+
   it('carries the video url and duration through', () => {
-    const lesson = parseCourseTree(treePayload, 'My Course').items[1]!;
+    const lesson = parseCourseTree(treePayload, 'My Course').items[0]!;
     expect(lesson.videoUrl).toBe('https://www.loom.com/share/aaa');
     expect(lesson.durationMs).toBe(60000);
   });
 
   it('represents a lesson with no video as videoUrl null, not a missing item', () => {
-    const lesson = parseCourseTree(treePayload, 'My Course').items[2]!;
+    const lesson = parseCourseTree(treePayload, 'My Course').items[1]!;
     expect(lesson.videoUrl).toBeNull();
     expect(lesson.title).toBe('Second Lesson');
   });
@@ -158,12 +167,10 @@ describe('parseCourseTree — edge cases (Finding 1 & 2)', () => {
       ] } } },
     };
     const { items } = parseCourseTree(threeLevel, 'Test');
-    expect(items).toHaveLength(3);
-    expect(items[0]!.section).toBeNull();
-    expect(items[1]!.section).toBe('Section');
-    expect(items[2]!.section).toBe('Subsection');
-    // Indexes still sequential across all levels
-    expect(items.map((i) => i.index)).toEqual([0, 1, 2]);
+    // Both folders are sections; only the leaf is a lesson, labelled by its nearest folder.
+    expect(items.map((i) => i.title)).toEqual(['Deep Lesson']);
+    expect(items[0]!.section).toBe('Subsection');
+    expect(items[0]!.index).toBe(0);
   });
 
   it('asymmetric hasAccess defaults: courses default to no access, lessons to access (Finding 3)', () => {
@@ -224,7 +231,7 @@ describe('lesson resources and descriptions', () => {
   it('keeps links and uploaded files, and drops links that are not http(s)', () => {
     expect(parseResources(resources)).toEqual([
       { title: 'RESOURCE DOCUMENT', url: 'https://docs.example.com/doc' },
-      { title: 'Worksheet', url: null, fileName: 'worksheet.pdf' },
+      { title: 'Worksheet', url: null, fileName: 'worksheet.pdf', fileId: 'f1' },
     ]);
     expect(parseResources('not json')).toEqual([]);
   });
@@ -240,5 +247,25 @@ describe('lesson resources and descriptions', () => {
     expect(lesson!.url).toBe('https://www.skool.com/demo/classroom/abcd1234?md=l1');
     expect(lesson!.resources).toHaveLength(2);
     expect(lesson!.bodyText).toMatch(/^Read the guide/);
+  });
+});
+
+describe('parseTotals', () => {
+  it("reads Skool's own course and lesson counts", () => {
+    const payload = { props: { pageProps: { currentGroup: { metadata: { numCourses: 12, numModules: 340 } } } } };
+    expect(parseTotals(payload)).toEqual({ courses: 12, lessons: 340 });
+  });
+
+  it('reports unknown totals rather than guessing', () => {
+    expect(parseTotals({ props: { pageProps: {} } })).toEqual({ courses: null, lessons: null });
+  });
+});
+
+describe('listClassroom', () => {
+  it('names a lapsed membership plainly, with how much is out of reach', async () => {
+    const about = `<script id="__NEXT_DATA__">${JSON.stringify({ page: '/[group]/about',
+      props: { pageProps: { currentGroup: { metadata: { numCourses: 12, numModules: 340 } } } } })}</script>`;
+    await expect(listClassroom('demo-group', { getPage: async () => about }))
+      .rejects.toThrow(/not a member of skool.com\/demo-group\. It lists 12 courses and 340 lessons/);
   });
 });

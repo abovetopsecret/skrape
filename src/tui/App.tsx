@@ -2,7 +2,7 @@ import React from 'react';
 import { Box, Text, useApp, useInput } from 'ink';
 import { SelectList } from './SelectList.js';
 import { applyProgress, createProgressState, formatProgressBar, type ProgressState } from './progress.js';
-import { formatVideoLine, nothingTranscribed, sortedProblems } from './summary.js';
+import { coverageLine, formatVideoLine, nothingTranscribed, sortedProblems } from './summary.js';
 import { ACCENT, OUTCOME_STYLE, displayPath, estimateRemainingMs, formatDuration } from './theme.js';
 import { isValidSlug, normalizeSlug } from './slug.js';
 import { MENU_ITEMS, nextStepForMenuChoice, type DoneState, type MenuChoice } from './flow.js';
@@ -518,6 +518,7 @@ export function App({ controllers }: { controllers: AppControllers }): React.JSX
         rows.push(['Saved to', <Text color={ACCENT}>{displayPath(step.outDir)}</Text>]);
         return (
           <Box flexDirection="column">
+            <Text color={coverageLine(summary).ok ? 'green' : 'red'} bold>{coverageLine(summary).text}</Text>
             {empty && summary.counts.skipped === 0 ? (
               <Text color="yellow" bold>⚠ Nothing was transcribed.</Text>
             ) : (

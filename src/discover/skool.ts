@@ -25,6 +25,31 @@ const CourseListSchema = z.object({
   }),
 });
 
+/** Skool's own totals for a community, shown to members and non-members alike. */
+export interface ClassroomTotals {
+  courses: number | null;
+  lessons: number | null;
+}
+
+const TotalsSchema = z.object({
+  props: z.object({
+    pageProps: z.object({
+      currentGroup: z.object({
+        metadata: z.object({
+          numCourses: z.number().optional().catch(undefined),
+          numModules: z.number().optional().catch(undefined),
+        }),
+      }),
+    }),
+  }),
+});
+
+export function parseTotals(payload: unknown): ClassroomTotals {
+  const parsed = TotalsSchema.safeParse(payload);
+  const meta = parsed.success ? parsed.data.props.pageProps.currentGroup.metadata : {};
+  return { courses: meta.numCourses ?? null, lessons: meta.numModules ?? null };
+}
+
 type TreeNode = { course?: { id?: string; metadata?: unknown }; children?: TreeNode[] };
 
 const TreeSchema = z.object({
@@ -46,11 +71,15 @@ export function parseResources(raw: string | undefined): Resource[] {
   if (!Array.isArray(entries)) return [];
   return entries.flatMap((entry): Resource[] => {
     if (!entry || typeof entry !== 'object') return [];
-    const { title, link, file_name: fileName } = entry as Record<string, unknown>;
+    const { title, link, file_name: fileName, file_id: fileId } = entry as Record<string, unknown>;
     const url = typeof link === 'string' && /^https?:\/\//.test(link) ? link : null;
     const name = typeof title === 'string' && title.trim() ? title.trim() : typeof fileName === 'string' ? fileName : url;
     if (!name || (!url && typeof fileName !== 'string')) return [];
-    return [{ title: name, url, ...(typeof fileName === 'string' ? { fileName } : {}) }];
+    return [{
+      title: name, url,
+      ...(typeof fileName === 'string' ? { fileName } : {}),
+      ...(!url && typeof fileId === 'string' && fileId ? { fileId } : {}),
+    }];
   });
 }
 
@@ -130,7 +159,14 @@ export function parseCourseTree(payload: unknown, courseTitle: string, slug?: st
       const metadata = MetadataSchema.safeParse(node.course?.metadata);
       const meta = metadata.success ? metadata.data : {};
       const title = meta.title;
+      // A folder (it holds lessons and has no video of its own) names a section; it is not a
+      // lesson. Counting it as one would inflate the lesson total that coverage checks against Skool's.
+      const isSection = Boolean(node.children?.length) && !meta.videoLink;
 
+      if (title && isSection) {
+        walk(node.children, title);
+        continue;
+      }
       if (title) {
         const nativeId = node.course?.id ?? `${courseTitle}:${index}`;
         items.push({
@@ -164,9 +200,29 @@ export function parseCourseTree(payload: unknown, courseTitle: string, slug?: st
   return { items, skipped };
 }
 
+export async function listClassroom(slug: string, fetcher: Fetcher): Promise<{ courses: CourseRef[]; totals: ClassroomTotals }> {
+  const payload = extractNextData(await fetcher.getPage(`https://www.skool.com/${slug}/classroom`));
+  if ((payload as { page?: string })?.page === '/[group]/about') {
+    // Skool sends non-members to the public About page. Say so, with what they're missing.
+    const { courses, lessons } = parseTotals(payload);
+    const size = lessons === null ? '' : ` It lists ${courses ?? '?'} courses and ${lessons} lessons;`;
+    throw new Error(`This account is not a member of skool.com/${slug}.${size} none of it can be saved without an active membership.`);
+  }
+  const courses = parseCourseList(payload);
+  let totals = parseTotals(payload);
+  if (totals.lessons === null) {
+    // The public About page always carries the totals. Without them a sync can't prove it is complete.
+    try {
+      totals = parseTotals(extractNextData(await fetcher.getPage(`https://www.skool.com/${slug}/about`)));
+    } catch {
+      // Leave the totals unknown; the summary then says the sync could not be verified.
+    }
+  }
+  return { courses, totals };
+}
+
 export async function listCourses(slug: string, fetcher: Fetcher): Promise<CourseRef[]> {
-  const html = await fetcher.getPage(`https://www.skool.com/${slug}/classroom`);
-  return parseCourseList(extractNextData(html));
+  return (await listClassroom(slug, fetcher)).courses;
 }
 
 export async function listLessons(

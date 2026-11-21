@@ -24,6 +24,18 @@ export function nothingTranscribed(summary: SyncSummary): boolean {
   return summary.counts.ok === 0 && summary.totalWords === 0;
 }
 
+/** The completeness verdict. Leads the summary because a partial copy must never read as a finished one. */
+export function coverageLine(summary: SyncSummary): { ok: boolean; text: string } {
+  const c = summary.coverage;
+  if (c.complete) return { ok: true, text: `✓ Complete: all ${c.expectedLessons} lessons in ${c.expectedCourses} courses saved` };
+  if (c.expectedLessons === null) return { ok: false, text: `✗ UNVERIFIED: Skool didn't report its totals; saved ${c.saved} lessons, completeness unknown` };
+  const parts = [`saved ${c.saved} of ${c.expectedLessons} lessons Skool lists`];
+  if (c.lockedCourses.length) parts.push(`${c.lockedCourses.length} course${c.lockedCourses.length === 1 ? '' : 's'} locked: ${c.lockedCourses.join(', ')}`);
+  if (c.expectedCourses !== null && c.courses < c.expectedCourses) parts.push(`${c.expectedCourses - c.courses} course(s) not visible at all`);
+  if (c.missing.length) parts.push(`${c.missing.length} found but not saved`);
+  return { ok: false, text: `✗ INCOMPLETE: ${parts.join(' · ')}. See COVERAGE.md` };
+}
+
 function headline(summary: SyncSummary, paint: Paint): string {
   if (!nothingTranscribed(summary)) {
     return paint('green', `✓ Transcribed ${summary.totalWords.toLocaleString('en-US')} words`);
@@ -36,7 +48,8 @@ function headline(summary: SyncSummary, paint: Paint): string {
 export function formatSummary(summary: SyncSummary, outDir: string, paint: Paint = plain): string[] {
   const lines: string[] = [];
 
-  lines.push(headline(summary, paint), '');
+  const coverage = coverageLine(summary);
+  lines.push(paint(coverage.ok ? 'green' : 'red', coverage.text), headline(summary, paint), '');
 
   for (const [outcome, count] of Object.entries(summary.counts) as Array<[Outcome, number]>) {
     if (count === 0) continue;
@@ -45,6 +58,8 @@ export function formatSummary(summary: SyncSummary, outDir: string, paint: Paint
   }
   const videoLine = formatVideoLine(summary);
   if (videoLine) lines.push(`  ${paint('dim', '▸')} ${'videos'.padEnd(14)} ${videoLine}`);
+  const r = summary.resources;
+  if (r) lines.push(`  ${paint('dim', '▸')} ${'attachments'.padEnd(14)} ${r.ok} saved · ${r.skip} already on disk · ${r.fail} failed`);
 
   if (summary.problems.length > 0) {
     lines.push('', paint('bold', `Needs attention (${summary.problems.length})`));

@@ -5,6 +5,8 @@ export interface Resource {
   title: string;
   url: string | null;
   fileName?: string;
+  /** Skool's id for an uploaded file, used to fetch a download URL. */
+  fileId?: string;
 }
 
 export interface ContentItem {

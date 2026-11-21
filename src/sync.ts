@@ -1,7 +1,10 @@
-import { listCourses, listLessons } from './discover/skool.js';
+import { listClassroom, listLessons } from './discover/skool.js';
 import { getTranscript } from './media/index.js';
 import { downloadVideo, hasYtDlp } from './media/download.js';
 import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { saveResources, type ResourceCounts, type SignFile } from './media/resources.js';
 import { transcriptPath, videoPath, writeTranscript } from './store/markdown.js';
 import type { Db } from './store/db.js';
 import type { ContentItem, Fetcher } from './types.js';
@@ -29,6 +32,26 @@ export interface SyncSummary {
   totalWords: number;
   /** Present only when the sync was asked to download videos. */
   videos?: VideoCounts;
+  /** Present only when the sync was asked to save lesson attachments. */
+  resources?: ResourceCounts;
+  coverage: Coverage;
+}
+
+/**
+ * What Skool says the community holds against what is on disk after this run. A sync is only
+ * complete when the two agree; anything else must be reported loudly, never as a quiet success.
+ */
+export interface Coverage {
+  /** Skool's own totals; null when Skool didn't say, which means the run can't be verified. */
+  expectedCourses: number | null;
+  expectedLessons: number | null;
+  courses: number;
+  lockedCourses: string[];
+  lessons: number;
+  saved: number;
+  /** Lessons found but with no file on disk, with why. */
+  missing: Array<{ course: string; title: string; reason: string }>;
+  complete: boolean;
 }
 
 export interface VideoCounts {
@@ -45,6 +68,9 @@ export interface SyncOptions {
   concurrency?: number;
   /** Also download each lesson's video (needs yt-dlp on PATH). */
   videos?: boolean;
+  /** Also save uploaded lesson attachments, signing each download with this. */
+  signFile?: SignFile;
+  onResource?: (name: string, error?: string) => void;
   onProgress?: (event: ProgressEvent) => void;
 }
 
@@ -84,7 +110,7 @@ interface LessonEntry {
 }
 
 export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> {
-  const { slug, outDir, db, fetcher, concurrency = 4, videos = false, onProgress } = options;
+  const { slug, outDir, db, fetcher, concurrency = 4, videos = false, signFile, onResource, onProgress } = options;
 
   if (videos && !(await hasYtDlp())) {
     throw new Error(
@@ -102,7 +128,7 @@ export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> 
 
   db.upsertCommunity(slug, slug, outDir);
 
-  const courses = await listCourses(slug, fetcher);
+  const { courses, totals } = await listClassroom(slug, fetcher);
   const accessible = courses.filter((course) => course.hasAccess);
 
   for (const locked of courses.filter((course) => !course.hasAccess)) {
@@ -185,6 +211,16 @@ export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> 
     }
   };
 
+  /** A lesson with no transcript still gets a file: its description, attachments and Skool link. */
+  const writeWithoutTranscript = async (item: ContentItem, padWidth: number, note: string): Promise<string | null> => {
+    try {
+      await writeTranscript(outDir, item, `_${note}_`, { wordCount: 0, sourceUrl: item.url ?? item.videoUrl ?? '-' }, padWidth);
+      return null;
+    } catch (error) {
+      return `could not write lesson file: ${errorMessage(error)}`;
+    }
+  };
+
   await pooled(
     lessonEntries.map(({ item, padWidth }) => async () => {
       let id: string;
@@ -197,7 +233,10 @@ export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> 
       }
 
       if (!item.hasAccess) return record('no-access', item, 'lesson locked');
-      if (!item.videoUrl) return record('no-video', item, 'lesson has no video attached');
+      if (!item.videoUrl) {
+        const writeError = await writeWithoutTranscript(item, padWidth, 'this lesson has no video');
+        return record(writeError ? 'failed' : 'no-video', item, writeError ?? 'lesson has no video attached');
+      }
 
       // Download before the transcript step so an already-transcribed lesson still gets its video.
       if (videoCounts) {
@@ -253,11 +292,85 @@ export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> 
 
       const saveError = safeSaveTranscript(id, result);
       if (saveError) return record('failed', item, saveError);
+      // Keep the lesson's text and links on disk even when its video can't be transcribed.
+      // Only when no transcript file exists yet: a re-run that fails must not clobber a good one.
+      if (!existsSync(transcriptPath(outDir, item, padWidth))) {
+        const writeError = await writeWithoutTranscript(item, padWidth, `no transcript (${result.reason})`);
+        if (writeError) return record('failed', item, writeError);
+      }
       return record(result.status, item, result.reason);
     }),
     concurrency,
   );
 
+  // Sequential and throttled on purpose, after the lessons, so Skool's rate limit can't stall transcripts.
+  let resourceCounts: ResourceCounts | undefined;
+  if (signFile) {
+    const { counts: saved, failures } = await saveResources(outDir, lessonEntries.map((e) => e.item), signFile, { onFile: onResource });
+    resourceCounts = saved;
+    for (const failure of failures) problems.push({ outcome: 'failed', ...failure });
+  }
+
+  const coverage = measureCoverage(courses, totals, lessonEntries, problems, outDir);
+  try {
+    await writeCoverageReport(outDir, slug, coverage);
+  } catch (error) {
+    // The verdict is still in the summary; losing the file must not throw away a finished sync.
+    problems.push({ outcome: 'failed', course: '-', title: 'COVERAGE.md', reason: `could not write coverage report: ${errorMessage(error)}` });
+  }
+
   db.markSynced(slug);
-  return { counts, problems, totalWords, videos: videoCounts };
+  return { counts, problems, totalWords, videos: videoCounts, resources: resourceCounts, coverage };
+}
+
+function measureCoverage(
+  courses: Array<{ title: string; hasAccess: boolean }>,
+  totals: { courses: number | null; lessons: number | null },
+  lessonEntries: LessonEntry[],
+  problems: Problem[],
+  outDir: string,
+): Coverage {
+  const reasons = new Map(problems.map((p) => [`${p.course}\u0000${p.title}`, p.reason]));
+  const missing = lessonEntries
+    .filter(({ item, padWidth }) => !existsSync(transcriptPath(outDir, item, padWidth)))
+    .map(({ item }) => ({
+      course: item.course ?? '-', title: item.title,
+      reason: reasons.get(`${item.course ?? '-'}\u0000${item.title}`) ?? 'no file written',
+    }));
+  // Courses whose lessons couldn't even be listed are missing wholesale.
+  for (const p of problems) {
+    if (p.title === '(entire course)' && p.outcome === 'failed') missing.push({ course: p.course, title: p.title, reason: p.reason });
+  }
+  const lockedCourses = courses.filter((c) => !c.hasAccess).map((c) => c.title);
+  const saved = lessonEntries.length - missing.filter((m) => m.title !== '(entire course)').length;
+  const complete = totals.courses !== null && totals.lessons !== null
+    && missing.length === 0 && lockedCourses.length === 0
+    && courses.length >= totals.courses && saved >= totals.lessons;
+  return {
+    expectedCourses: totals.courses, expectedLessons: totals.lessons,
+    courses: courses.length, lockedCourses, lessons: lessonEntries.length, saved, missing, complete,
+  };
+}
+
+/** COVERAGE.md sits next to the transcripts, so the gap travels with the files, not just the terminal. */
+async function writeCoverageReport(outDir: string, slug: string, c: Coverage): Promise<void> {
+  const n = (v: number | null) => (v === null ? 'unknown' : String(v));
+  const lines = [
+    `# Coverage: skool.com/${slug}`,
+    '',
+    c.complete ? '**Complete.** Every lesson Skool lists is saved here.' : '**INCOMPLETE.** This folder does not hold everything Skool lists.',
+    '',
+    '| | Skool says | Saved here |',
+    '| --- | ---: | ---: |',
+    `| Courses | ${n(c.expectedCourses)} | ${c.courses - c.lockedCourses.length} |`,
+    `| Lessons | ${n(c.expectedLessons)} | ${c.saved} |`,
+    '',
+    ...(c.expectedLessons === null ? ['Skool did not report its totals, so this run could not be checked against them.', ''] : []),
+    ...(c.lockedCourses.length ? ['## Locked courses (this account has no access)', '', ...c.lockedCourses.map((t) => `- ${t}`), ''] : []),
+    ...(c.missing.length ? ['## Lessons found but not saved', '', ...c.missing.map((m) => `- ${m.course} › ${m.title}: ${m.reason}`), ''] : []),
+    `_Checked ${new Date().toISOString()}_`,
+    '',
+  ];
+  await mkdir(outDir, { recursive: true });
+  await writeFile(join(outDir, 'COVERAGE.md'), lines.join('\n'), 'utf-8');
 }

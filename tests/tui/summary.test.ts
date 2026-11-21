@@ -6,6 +6,9 @@ const emptySummary: SyncSummary = {
   counts: { ok: 0, skipped: 0, 'no-video': 0, 'no-access': 0, unavailable: 0, failed: 0 },
   problems: [],
   totalWords: 0,
+  coverage: {
+    expectedCourses: 1, expectedLessons: 0, courses: 1, lockedCourses: [], lessons: 0, saved: 0, missing: [], complete: true,
+  },
 };
 
 describe('nothingTranscribed', () => {
@@ -22,7 +25,7 @@ describe('nothingTranscribed', () => {
 describe('formatSummary', () => {
   it('says loudly, as the first line, when nothing was transcribed', () => {
     const lines = formatSummary(emptySummary, './out/demo');
-    expect(lines[0]).toMatch(/nothing was transcribed/i);
+    expect(lines[1]).toMatch(/nothing was transcribed/i);
   });
 
   it('does not print the loud empty-run banner when something succeeded', () => {
@@ -57,7 +60,7 @@ describe('formatSummary', () => {
 describe('formatSummary headline', () => {
   it('calls a re-sync with everything already on disk up to date, not empty', () => {
     const summary: SyncSummary = { ...emptySummary, counts: { ...emptySummary.counts, skipped: 4 } };
-    expect(formatSummary(summary, './out/demo')[0]).toMatch(/up to date/i);
+    expect(formatSummary(summary, './out/demo')[1]).toMatch(/up to date/i);
   });
 });
 
@@ -72,5 +75,25 @@ describe('formatSummary problem order', () => {
     };
     const lines = formatSummary(summary, './out/demo');
     expect(lines.findIndex((l) => l.includes('Broken'))).toBeLessThan(lines.findIndex((l) => l.includes('Intro')));
+  });
+});
+
+describe('formatSummary coverage verdict', () => {
+  it('leads with INCOMPLETE, naming locked courses, when Skool lists more than was saved', () => {
+    const summary: SyncSummary = { ...emptySummary, counts: { ...emptySummary.counts, ok: 150 }, totalWords: 1,
+      coverage: { expectedCourses: 12, expectedLessons: 340, courses: 12, lockedCourses: ['Bonus Vault'],
+        lessons: 150, saved: 150, missing: [], complete: false } };
+    const [first] = formatSummary(summary, './out');
+    expect(first).toMatch(/INCOMPLETE: saved 150 of 340 lessons/);
+    expect(first).toMatch(/Bonus Vault/);
+  });
+
+  it('says UNVERIFIED when Skool gave no totals, never a plain success', () => {
+    const summary: SyncSummary = { ...emptySummary, coverage: { ...emptySummary.coverage, expectedLessons: null, complete: false } };
+    expect(formatSummary(summary, './out')[0]).toMatch(/UNVERIFIED/);
+  });
+
+  it('says Complete only when everything Skool lists is saved', () => {
+    expect(formatSummary(emptySummary, './out')[0]).toMatch(/Complete/);
   });
 });
