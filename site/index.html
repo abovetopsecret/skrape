@@ -132,8 +132,8 @@ a { color: var(--phos); }
 const delivery = {
   name: "skrape",
   tagline: "Read Skool courses instead of watching them. Clean, timestamped transcripts of every lesson, and every video if you want them.",
-  version: "0.3.0",
-  date: "October 16, 2026",
+  version: "0.4.1",
+  date: "November 23, 2026",
   installURL: "https://skrape.abovetopsecret.ai/install",
   requires: "macOS or Linux, Node 22.13+ (the installer sets it up if you have Homebrew), a Skool community you belong to",
   steps: [
@@ -164,6 +164,8 @@ const delivery = {
     ["skrape login", "sign in again if your session expires"]
   ],
   changelog: [
+    ["0.4.1", "Nov 23, 2026", ["Closing the sign-in window on a Mac no longer leaves skrape login stuck. It closes the browser and tells you to sign in again."]],
+    ["0.4.0", "Nov 21, 2026", ["Every sync is checked against Skool's own count of courses and lessons. The summary opens with Complete, INCOMPLETE or UNVERIFIED, names any locked course, and COVERAGE.md in the output folder lists every lesson not saved. An incomplete run exits with code 2, so scripts notice too.", "Save the files attached to lessons with --resources (PDFs, zips, worksheets). Links to outside docs are collected in resources/LINKS.md.", "Lessons with no video, or whose video has no transcript, still get a file, so nothing quietly drops out of the folder.", "A lapsed membership or expired sign-in is named plainly, with what to do next.", "skrape tells you once a day when a newer version is out."]],
     ["0.3.0", "Oct 16, 2026", ["skrape library for Mac: a desktop app for everything you have skraped. Nothing needs to be running in a terminal.", "skrape library: a local web library of everything you have skraped. Search every transcript at once, read lesson by lesson, and play downloaded videos next to the text. Click a timestamp to jump the video there; the transcript follows along as it plays. Videos are found wherever you saved them, including a custom -o folder. Lessons now keep their description and resources (docs, worksheets, uploaded files), in the library and at the top of each transcript. Runs on your machine only, nothing is uploaded."]],
     ["0.2.2", "Sep 24, 2026", ["Installs on any current Node, with no developer tools needed. skrape now uses the SQLite built into Node, so there is nothing to compile. 0.2.1 could fail at the npm step on Node 24 and newer."]],
     ["0.2.1", "Sep 24, 2026", ["Everything saves to ~/skrape/<community>, wherever you run it from, and the full path is shown before and after a sync. Re-syncing into a new folder now writes the files instead of calling them already done.", "Picking Transcripts + videos without yt-dlp keeps you on the menu with the install command, instead of ending the session.", "Linux without Chrome works: skrape installs its own Chromium in your home folder, no root needed.", "Sign-in no longer prints its instructions twice."]],

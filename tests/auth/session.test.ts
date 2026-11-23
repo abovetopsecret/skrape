@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { isLoggedIn, profileDir, dbPath } from '../../src/auth/session.js';
 
 describe('isLoggedIn', () => {
@@ -31,5 +31,21 @@ describe('paths', () => {
   });
   it('puts the database alongside it', () => {
     expect(dbPath()).toMatch(/\.skool-skrape[/\\]skool\.db$/);
+  });
+});
+
+describe('login', () => {
+  it('closes the browser when the sign-in window is closed, so the process can exit', async () => {
+    vi.resetModules();
+    const close = vi.fn(async () => {});
+    const page = {
+      goto: async () => {},
+      waitForFunction: async () => { throw new Error('Target page, context or browser has been closed'); },
+    };
+    vi.doMock('playwright', () => ({ chromium: { launchPersistentContext: async () => ({ pages: () => [page], close }) } }));
+    const { login } = await import('../../src/auth/session.js');
+    await expect(login()).rejects.toThrow(/has been closed/);
+    expect(close).toHaveBeenCalledOnce();
+    vi.doUnmock('playwright');
   });
 });

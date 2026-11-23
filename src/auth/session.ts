@@ -73,22 +73,26 @@ export async function login(onContext?: (context: LoginContextHandle) => void): 
   });
   onContext?.(context);
 
-  const page = context.pages()[0] ?? (await context.newPage());
-  await page.goto('https://www.skool.com/login', { waitUntil: 'domcontentloaded' });
+  // Always close the context: on macOS, closing the sign-in window leaves Chrome running, and an
+  // unclosed context keeps this process (and the profile lock) alive indefinitely.
+  try {
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto('https://www.skool.com/login', { waitUntil: 'domcontentloaded' });
 
-  await page.waitForFunction(
-    () => {
-      const el = document.getElementById('__NEXT_DATA__');
-      if (!el?.textContent) return false;
-      try {
-        return Boolean(JSON.parse(el.textContent)?.props?.pageProps?.self);
-      } catch {
-        return false;
-      }
-    },
-    undefined,
-    { timeout: 0 },
-  );
-
-  await context.close();
+    await page.waitForFunction(
+      () => {
+        const el = document.getElementById('__NEXT_DATA__');
+        if (!el?.textContent) return false;
+        try {
+          return Boolean(JSON.parse(el.textContent)?.props?.pageProps?.self);
+        } catch {
+          return false;
+        }
+      },
+      undefined,
+      { timeout: 0 },
+    );
+  } finally {
+    await context.close().catch(() => {});
+  }
 }
