@@ -132,7 +132,7 @@ a { color: var(--phos); }
 const delivery = {
   name: "skrape",
   tagline: "Read Skool courses instead of watching them. A short, designed playbook PDF for every lesson, laid out course by course and module by module just like the classroom.",
-  version: "0.5.2",
+  version: "0.5.3",
   date: "December 30, 2026",
   installURL: "https://skrape.abovetopsecret.ai/install",
   requires: "macOS or Linux, Node 22.13+ (the installer sets it up if you have Homebrew), a Skool community you belong to, Claude Code signed in for playbooks",
@@ -166,6 +166,7 @@ const delivery = {
     ["skrape login", "sign in again if your session expires"]
   ],
   changelog: [
+    ["0.5.3", "Dec 30, 2026", ["After you pick a community, skrape lists every course as it scans it: modules, lessons, videos and length, and any course your account can't open. Switch off the courses or modules you don't need before the sync starts.", "Fixed: yt-dlp and ffmpeg installed with Homebrew or pip are found even when Terminal's PATH misses their folder, so Playbooks + videos no longer says yt-dlp is missing when it isn't."]],
     ["0.5.2", "Dec 30, 2026", ["Each lesson in the library lists its files: templates and attachments skrape saved open straight from disk, and anything it couldn't fetch (a private doc, a Notion page, a Canva template) shows its link and what to do. Update the app from the link above.", "The guided flow now downloads files uploaded to Skool (PDFs, zips, worksheets) too, not just linked Google Sheets and Docs."]],
     ["0.5.1", "Dec 30, 2026", ["The library (app and skrape library) opens each lesson on its playbook, with a switch to the transcript. Search covers playbooks too, so a takeaway or step is findable.", "Fixed: the Mac app found videos only in the old folder layout. Update the app from the link above."]],
     ["0.5.0", "Dec 30, 2026", ["Playbooks: every lesson becomes a short, designed PDF with the point in two lines, the key numbers, takeaways, steps, tables and checklists, and timestamps that open the video at that moment. Claude writes them through your own Claude Code sign-in, no API key.", "Output follows the classroom: numbered course, module and lesson folders in Skool's order. Folders from earlier versions are moved into place on the next sync, not downloaded again.", "skrape playbooks <slug> writes any missing playbooks from transcripts already on disk; skrape sync --no-playbooks keeps transcripts only."]],

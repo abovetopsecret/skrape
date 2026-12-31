@@ -44,12 +44,15 @@ you through everything:
 2. Looks up the communities your account belongs to and lets you pick one
    with the arrow keys (an "enter a slug manually" option is always there
    too, in case discovery doesn't find one).
-3. Shows you what's about to happen (the community, how many courses were
-   found, where files will land) and waits for you to confirm before any
-   work starts. Pick **Playbooks**, **Playbooks + videos**, or **Transcripts only**.
-4. Runs the sync with a live progress bar. You can Ctrl+C at any point; it
+3. Scans every course and lists it as it loads: its modules, lessons, videos
+   and length, plus any course your account can't open. Everything starts on;
+   press space to switch off a course or module you don't need, then enter.
+4. Shows you what's about to happen (the community, the courses you kept,
+   where files will land) and waits for you to confirm before any work
+   starts. Pick **Playbooks**, **Playbooks + videos**, or **Transcripts only**.
+5. Runs the sync with a live progress bar. You can Ctrl+C at any point; it
    cleans up after itself.
-5. Prints a summary: outcome counts, total words, the output path, and a
+6. Prints a summary: outcome counts, total words, the output path, and a
    readable list of anything that wasn't transcribed and why. Nothing is
    silently dropped from the count.
 

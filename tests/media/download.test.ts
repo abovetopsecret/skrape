@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
-import { chmod, mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { syncClassroom } from '../../src/sync.js';
@@ -70,5 +70,17 @@ describe('syncClassroom with videos', () => {
     } finally {
       process.env.SKRAPE_YT_DLP = saved;
     }
+  });
+});
+
+describe('toolPath', () => {
+  it('adds the usual install folders after the existing PATH, once each', async () => {
+    const { toolPath } = await import('../../src/media/download.js');
+    const home = await mkdtemp(join(tmpdir(), 'skrape-home-'));
+    await mkdir(join(home, 'Library', 'Python', '3.12', 'bin'), { recursive: true });
+    const parts = toolPath({ PATH: '/usr/bin:/opt/homebrew/bin' }, home).split(':');
+    expect(parts.slice(0, 2)).toEqual(['/usr/bin', '/opt/homebrew/bin']);
+    expect(parts).toContain(join(home, 'Library', 'Python', '3.12', 'bin'));
+    expect(parts.filter((p) => p === '/opt/homebrew/bin')).toHaveLength(1);
   });
 });

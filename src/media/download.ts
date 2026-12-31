@@ -1,11 +1,25 @@
 import { spawn } from 'node:child_process';
 import { access, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { homedir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import { readdirSync } from 'node:fs';
+
+/**
+ * PATH plus the places yt-dlp and ffmpeg usually land (Homebrew, pip --user), so a working install
+ * isn't reported missing because this shell's PATH doesn't include its folder.
+ */
+export function toolPath(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  const python = join(home, 'Library', 'Python');
+  let pythonBins: string[] = [];
+  try { pythonBins = readdirSync(python).map((v) => join(python, v, 'bin')); } catch { /* none */ }
+  const extra = ['/opt/homebrew/bin', '/usr/local/bin', join(home, '.local', 'bin'), ...pythonBins];
+  return [...new Set([...(env.PATH ?? '').split(delimiter).filter(Boolean), ...extra])].join(delimiter);
+}
 
 /** Run yt-dlp, resolving with its exit code and the tail of stderr. Never rejects on a bad exit. */
 function run(args: string[]): Promise<{ code: number; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.env.SKRAPE_YT_DLP ?? 'yt-dlp', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(process.env.SKRAPE_YT_DLP ?? 'yt-dlp', args, { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, PATH: toolPath() } });
     let stderr = '';
     child.stderr.on('data', (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-2000);

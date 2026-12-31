@@ -70,6 +70,8 @@ export interface Coverage {
   /** Lessons found but with no file on disk, with why. */
   missing: Array<{ course: string; title: string; reason: string }>;
   complete: boolean;
+  /** Courses and modules you switched off before the sync, by name. */
+  leftOut: string[];
 }
 
 export interface VideoCounts {
@@ -84,6 +86,8 @@ export interface SyncOptions {
   db: Db;
   fetcher: Fetcher;
   concurrency?: number;
+  /** Courses (`courseId`) and modules (`selectionKey(courseId, sectionIndex)`) to leave out. */
+  skip?: string[];
   /** Also download each lesson's video (needs yt-dlp on PATH). */
   videos?: boolean;
   /** Also save uploaded lesson attachments, signing each download with this. */
@@ -137,7 +141,7 @@ interface LessonEntry {
 export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> {
   const {
     slug, outDir, db, fetcher, concurrency = 4, videos = false, signFile,
-    externalResources = true, externalFetch, playbooks, onResource, onExternal, onProgress,
+    externalResources = true, externalFetch, playbooks, onResource, onExternal, onProgress, skip = [],
   } = options;
 
   if (playbooks && !(await hasClaude())) throw new Error(CLAUDE_MISSING);
@@ -159,7 +163,9 @@ export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> 
   db.upsertCommunity(slug, slug, outDir);
 
   const { courses, totals } = await listClassroom(slug, fetcher);
-  const accessible = courses.filter((course) => course.hasAccess);
+  const off = new Set(skip);
+  const leftOut = courses.filter((course) => off.has(course.id)).map((course) => course.title);
+  const accessible = courses.filter((course) => course.hasAccess && !off.has(course.id));
 
   for (const locked of courses.filter((course) => !course.hasAccess)) {
     counts['no-access']++;
@@ -200,7 +206,15 @@ export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> 
     // lesson so it's never looked up by a course-title key that two courses could share.
     const padWidth = Math.max(2, String(items.length).length);
     const courseIndex = courses.indexOf(course);
-    for (const item of items) lessonEntries.push({ item: { ...item, courseIndex }, padWidth });
+    const offModules = new Set<string>();
+    for (const item of items) {
+      if (off.has(selectionKey(course.id, item.sectionIndex ?? null))) {
+        offModules.add(`${course.title} › ${item.section ?? 'lessons outside a module'}`);
+        continue;
+      }
+      lessonEntries.push({ item: { ...item, courseIndex }, padWidth });
+    }
+    leftOut.push(...offModules);
 
     // A node that parsed but had no usable title (or was a null/non-object tombstone) must not
     // vanish uncounted — the acceptance criterion is a lesson count. Fold it into 'failed' rather
@@ -415,7 +429,7 @@ export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> 
     for (const f of playbookCounts.failed) problems.push({ outcome: 'failed', course: 'playbook', title: f.lesson, reason: f.reason });
   }
 
-  const coverage = measureCoverage(courses, totals, lessonEntries, problems, outDir);
+  const coverage = measureCoverage(courses.filter((c) => !off.has(c.id)), totals, lessonEntries, problems, outDir, leftOut);
   try {
     await writeCoverageReport(outDir, slug, coverage);
   } catch (error) {
@@ -435,6 +449,11 @@ export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> 
     playbooks: playbookCounts,
     coverage,
   };
+}
+
+/** Key for one module of a course in `skip`; lessons outside any module use null. */
+export function selectionKey(courseId: string, sectionIndex: number | null): string {
+  return `${courseId}#${sectionIndex ?? '-'}`;
 }
 
 /** Move a lesson's transcript and video from the pre-0.5 flat layout into the classroom layout. */
@@ -474,6 +493,7 @@ function measureCoverage(
   lessonEntries: LessonEntry[],
   problems: Problem[],
   outDir: string,
+  leftOut: string[] = [],
 ): Coverage {
   const reasons = new Map(problems.map((p) => [`${p.course}\u0000${p.title}`, p.reason]));
   const missing = lessonEntries
@@ -488,12 +508,12 @@ function measureCoverage(
   }
   const lockedCourses = courses.filter((c) => !c.hasAccess).map((c) => c.title);
   const saved = lessonEntries.length - missing.filter((m) => m.title !== '(entire course)').length;
-  const complete = totals.courses !== null && totals.lessons !== null
+  const complete = leftOut.length === 0 && totals.courses !== null && totals.lessons !== null
     && missing.length === 0 && lockedCourses.length === 0
     && courses.length >= totals.courses && saved >= totals.lessons;
   return {
     expectedCourses: totals.courses, expectedLessons: totals.lessons,
-    courses: courses.length, lockedCourses, lessons: lessonEntries.length, saved, missing, complete,
+    courses: courses.length, lockedCourses, lessons: lessonEntries.length, saved, missing, complete, leftOut,
   };
 }
 
@@ -511,6 +531,7 @@ async function writeCoverageReport(outDir: string, slug: string, c: Coverage): P
     `| Lessons | ${n(c.expectedLessons)} | ${c.saved} |`,
     '',
     ...(c.expectedLessons === null ? ['Skool did not report its totals, so this run could not be checked against them.', ''] : []),
+    ...(c.leftOut.length ? ['## Left out on purpose (switched off before the sync)', '', ...c.leftOut.map((t) => `- ${t}`), ''] : []),
     ...(c.lockedCourses.length ? ['## Locked courses (this account has no access)', '', ...c.lockedCourses.map((t) => `- ${t}`), ''] : []),
     ...(c.missing.length ? ['## Lessons found but not saved', '', ...c.missing.map((m) => `- ${m.course} › ${m.title}: ${m.reason}`), ''] : []),
     `_Checked ${new Date().toISOString()}_`,

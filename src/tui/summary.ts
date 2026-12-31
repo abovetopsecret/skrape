@@ -30,6 +30,7 @@ export function coverageLine(summary: SyncSummary): { ok: boolean; text: string 
   if (c.complete) return { ok: true, text: `✓ Complete: all ${c.expectedLessons} lessons in ${c.expectedCourses} courses saved` };
   if (c.expectedLessons === null) return { ok: false, text: `✗ UNVERIFIED: Skool didn't report its totals; saved ${c.saved} lessons, completeness unknown` };
   const parts = [`saved ${c.saved} of ${c.expectedLessons} lessons Skool lists`];
+  if (c.leftOut.length) parts.push(`you left out ${c.leftOut.length}: ${c.leftOut.join(', ')}`);
   if (c.lockedCourses.length) parts.push(`${c.lockedCourses.length} course${c.lockedCourses.length === 1 ? '' : 's'} locked: ${c.lockedCourses.join(', ')}`);
   if (c.expectedCourses !== null && c.courses < c.expectedCourses) parts.push(`${c.expectedCourses - c.courses} course(s) not visible at all`);
   if (c.missing.length) parts.push(`${c.missing.length} found but not saved`);

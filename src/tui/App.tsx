@@ -1,6 +1,8 @@
 import React from 'react';
 import { Box, Text, useApp, useInput } from 'ink';
 import { SelectList } from './SelectList.js';
+import { CoursePicker, courseOn } from './CoursePicker.js';
+import { skipList, type ScanCourse } from './scan.js';
 import { applyProgress, createProgressState, formatProgressBar, type ProgressState } from './progress.js';
 import { coverageLine, formatVideoLine, nothingTranscribed, sortedProblems } from './summary.js';
 import { ACCENT, OUTCOME_STYLE, displayPath, estimateRemainingMs, formatDuration } from './theme.js';
@@ -16,7 +18,8 @@ export interface AppControllers {
   checkLoggedIn: () => Promise<boolean>;
   login: () => Promise<void>;
   discoverCommunities: () => Promise<CommunityRef[] | null>;
-  countAccessibleCourses: (slug: string) => Promise<number>;
+  /** Lists every course and module, calling onUpdate as each course loads. */
+  scanClassroom: (slug: string, onUpdate: (courses: ScanCourse[]) => void) => Promise<ScanCourse[]>;
   /** Checked when the user picks videos, so installing it in another terminal works without a restart. */
   hasYtDlp: () => Promise<boolean>;
   runSync: (
@@ -25,6 +28,7 @@ export interface AppControllers {
     onProgress: (event: ProgressEvent) => void,
     videos: boolean,
     playbooks: boolean,
+    skip: string[],
   ) => Promise<SyncSummary>;
 }
 
@@ -35,10 +39,10 @@ type Step =
   | { kind: 'discovering' }
   | { kind: 'picking'; communities: CommunityRef[] }
   | { kind: 'manual-slug'; value: string; error: string | null }
-  | { kind: 'counting'; slug: string; name: string }
-  | { kind: 'confirming'; slug: string; name: string; courseCount: number; outDir: string; notice?: string }
-  | { kind: 'syncing'; slug: string; name: string; courseCount: number; outDir: string; videos: boolean; playbooks: boolean; startedAt: number; progress: ProgressState }
-  | { kind: 'done'; slug: string; name: string; courseCount: number; outDir: string; elapsedMs: number; summary: SyncSummary }
+  | { kind: 'counting'; slug: string; name: string; courses: ScanCourse[]; loading: boolean }
+  | { kind: 'confirming'; slug: string; name: string; courseCount: number; outDir: string; skip?: string[]; notice?: string }
+  | { kind: 'syncing'; slug: string; name: string; courseCount: number; outDir: string; skip?: string[]; videos: boolean; playbooks: boolean; startedAt: number; progress: ProgressState }
+  | { kind: 'done'; slug: string; name: string; courseCount: number; outDir: string; skip?: string[]; elapsedMs: number; summary: SyncSummary }
   | { kind: 'error'; message: string };
 
 const MAX_ERROR_LINES = 6;
@@ -260,19 +264,22 @@ export function App({ controllers }: { controllers: AppControllers }): React.JSX
   }, [step.kind]);
 
   const chooseCommunity = React.useCallback((slug: string, name: string) => {
-    setStep({ kind: 'counting', slug, name });
+    setStep({ kind: 'counting', slug, name, courses: [], loading: true });
   }, []);
 
-  // Step 2b/3: count accessible courses for the confirmation screen.
+  // Step 3: scan every course so the picker fills in live, then let the user switch things off.
+  const scanning = step.kind === 'counting' ? step.slug : null;
   React.useEffect(() => {
-    if (step.kind !== 'counting') return;
+    if (scanning === null) return;
     let cancelled = false;
-    const { slug, name } = step;
+    const update = (courses: ScanCourse[], loading: boolean) =>
+      setStep((previous) => (previous.kind === 'counting' && previous.slug === scanning ? { ...previous, courses, loading } : previous));
     controllers
-      .countAccessibleCourses(slug)
-      .then((courseCount) => {
-        if (cancelled) return;
-        setStep({ kind: 'confirming', slug, name, courseCount, outDir: `${controllers.outRoot}/${slug}` });
+      .scanClassroom(scanning, (courses) => {
+        if (!cancelled) update(courses, true);
+      })
+      .then((courses) => {
+        if (!cancelled) update(courses, false);
       })
       .catch((error: unknown) => {
         if (!cancelled) fail(error);
@@ -281,22 +288,22 @@ export function App({ controllers }: { controllers: AppControllers }): React.JSX
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step]);
+  }, [scanning]);
 
   // Step 4: run the sync, folding progress events into render state.
   React.useEffect(() => {
     if (step.kind !== 'syncing') return;
     let cancelled = false;
-    const { slug, name, courseCount, outDir, videos, playbooks, startedAt } = step;
+    const { slug, name, courseCount, outDir, videos, playbooks, startedAt, skip = [] } = step;
     controllers
       .runSync(slug, outDir, (event) => {
         if (cancelled) return;
         setStep((previous) =>
           previous.kind === 'syncing' ? { ...previous, progress: applyProgress(previous.progress, event) } : previous,
         );
-      }, videos, playbooks)
+      }, videos, playbooks, skip)
       .then((summary) => {
-        if (!cancelled) setStep({ kind: 'done', slug, name, courseCount, outDir, elapsedMs: Date.now() - startedAt, summary });
+        if (!cancelled) setStep({ kind: 'done', slug, name, courseCount, outDir, skip, elapsedMs: Date.now() - startedAt, summary });
       })
       .catch((error: unknown) => {
         if (!cancelled) fail(error);
@@ -335,6 +342,7 @@ export function App({ controllers }: { controllers: AppControllers }): React.JSX
           name: transition.name,
           courseCount: transition.courseCount,
           outDir: transition.outDir,
+          skip: transition.skip,
         });
       }
     },
@@ -425,8 +433,30 @@ export function App({ controllers }: { controllers: AppControllers }): React.JSX
           </Box>
         );
 
-      case 'counting':
-        return <Spinner label={`Looking up courses in ${step.name}…`} />;
+      case 'counting': {
+        const { slug, name, courses, loading } = step;
+        if (courses.length === 0) return <Spinner label={`Looking up courses in ${name}…`} />;
+        return (
+          <Box flexDirection="column">
+            <Text>
+              <Text bold>{name}</Text>
+              <Text dimColor>{`  skool.com/${slug} · ${courses.length} course${courses.length === 1 ? '' : 's'}`}</Text>
+            </Text>
+            <Text dimColor>Everything is on. Switch off what you don't need.</Text>
+            <Text> </Text>
+            <CoursePicker
+              courses={courses}
+              loading={loading}
+              onDone={(off) => setStep({
+                kind: 'confirming', slug, name,
+                courseCount: courses.filter((c) => courseOn(off, c)).length,
+                outDir: `${controllers.outRoot}/${slug}`,
+                skip: skipList(courses, off),
+              })}
+            />
+          </Box>
+        );
+      }
 
       case 'confirming': {
         const { slug, name, courseCount, outDir } = step;
@@ -436,7 +466,7 @@ export function App({ controllers }: { controllers: AppControllers }): React.JSX
               rows={[
                 ['Community', <Text bold>{name}</Text>],
                 ['URL', `skool.com/${slug}`],
-                ['Courses', `${courseCount} you can access`],
+                ['Courses', `${courseCount} selected${step.skip?.length ? ' · some switched off' : ''}`],
                 ['Saving to', displayPath(outDir)],
               ]}
             />

@@ -7,7 +7,7 @@ const emptySummary: SyncSummary = {
   problems: [],
   totalWords: 0,
   coverage: {
-    expectedCourses: 1, expectedLessons: 0, courses: 1, lockedCourses: [], lessons: 0, saved: 0, missing: [], complete: true,
+    expectedCourses: 1, expectedLessons: 0, courses: 1, lockedCourses: [], lessons: 0, saved: 0, missing: [], complete: true, leftOut: [],
   },
 };
 
@@ -82,7 +82,7 @@ describe('formatSummary coverage verdict', () => {
   it('leads with INCOMPLETE, naming locked courses, when Skool lists more than was saved', () => {
     const summary: SyncSummary = { ...emptySummary, counts: { ...emptySummary.counts, ok: 150 }, totalWords: 1,
       coverage: { expectedCourses: 12, expectedLessons: 340, courses: 12, lockedCourses: ['Bonus Vault'],
-        lessons: 150, saved: 150, missing: [], complete: false } };
+        lessons: 150, saved: 150, missing: [], complete: false, leftOut: [] } };
     const [first] = formatSummary(summary, './out');
     expect(first).toMatch(/INCOMPLETE: saved 150 of 340 lessons/);
     expect(first).toMatch(/Bonus Vault/);

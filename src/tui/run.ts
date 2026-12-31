@@ -7,7 +7,7 @@ import { openDb } from '../store/db.js';
 import { syncClassroom } from '../sync.js';
 import { hasYtDlp } from '../media/download.js';
 import { chromeMarkerPath, dbPath, defaultOutRoot, ensureRoot, isLoggedIn, login, profileDir } from '../auth/session.js';
-import { listCourses } from '../discover/skool.js';
+import { scanClassroom } from './scan.js';
 import { listUserCommunities } from '../discover/communities.js';
 import { App, type AppControllers } from './App.js';
 import { createBrowserLifecycle, type BrowserLifecycle } from './browserLifecycle.js';
@@ -93,16 +93,13 @@ export async function runGuidedFlow(): Promise<void> {
 
     discoverCommunities: async () => listUserCommunities(lifecycle.getFetcher()),
 
-    countAccessibleCourses: async (slug) => {
-      const courses = await listCourses(slug, lifecycle.getFetcher());
-      return courses.filter((course) => course.hasAccess).length;
-    },
+    scanClassroom: (slug, onUpdate) => scanClassroom(slug, lifecycle.getFetcher(), onUpdate),
 
     hasYtDlp,
 
-    runSync: async (slug, outDir, onProgress, videos, playbooks) =>
+    runSync: async (slug, outDir, onProgress, videos, playbooks, skip) =>
       syncClassroom({ slug, outDir, db, fetcher: lifecycle.getFetcher(), concurrency: 4, videos,
-        signFile: (fileId) => lifecycle.signFile(fileId), playbooks: playbooks ? {} : undefined, onProgress }),
+        skip, signFile: (fileId) => lifecycle.signFile(fileId), playbooks: playbooks ? {} : undefined, onProgress }),
   };
 
   const { waitUntilExit } = render(React.createElement(App, { controllers }));

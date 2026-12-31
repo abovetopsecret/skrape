@@ -22,6 +22,8 @@ export interface DoneState {
   name: string;
   courseCount: number;
   outDir: string;
+  /** What was switched off, so "sync again" keeps the same selection. */
+  skip?: string[];
   summary: SyncSummary;
 }
 
@@ -47,7 +49,7 @@ export const MENU_ITEMS: MenuItem[] = [
  *  count so "sync again" goes straight to confirm -> progress -> summary. */
 export type FlowTransition =
   | { kind: 'discovering' }
-  | { kind: 'confirming'; slug: string; name: string; courseCount: number; outDir: string };
+  | { kind: 'confirming'; slug: string; name: string; courseCount: number; outDir: string; skip?: string[] };
 
 /**
  * Given the state of the sync that just completed and the menu choice the
@@ -67,6 +69,7 @@ export function nextStepForMenuChoice(done: DoneState, choice: MenuChoice): Flow
         name: done.name,
         courseCount: done.courseCount,
         outDir: done.outDir,
+        skip: done.skip,
       };
     case 'open-folder':
     case 'quit':

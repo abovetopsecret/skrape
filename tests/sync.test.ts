@@ -380,6 +380,29 @@ describe('syncClassroom — coverage against Skool totals', () => {
   });
   afterEach(() => db.close());
 
+  it('leaves out switched-off courses and modules, and names them in COVERAGE.md', async () => {
+    const { selectionKey } = await import('../src/sync.js');
+    const modular = `<script id="__NEXT_DATA__">${JSON.stringify({ props: { pageProps: { course: { children: [
+      { course: { id: 'mA', metadata: { title: 'Module A' } }, children: [
+        { course: { id: 'a1', metadata: { title: 'A one', hasAccess: 1 } }, children: [] }] },
+      { course: { id: 'mB', metadata: { title: 'Module B' } }, children: [
+        { course: { id: 'b1', metadata: { title: 'B one', hasAccess: 1 } }, children: [] }] },
+    ] } } } })}</script>`;
+    const courses = [
+      { id: 'c1', metadata: { title: 'Course One', hasAccess: 1 } },
+      { id: 'c3', metadata: { title: 'Modular', hasAccess: 1 } },
+    ];
+    const base = withTotals(courses, 2, 5);
+    const pages: Fetcher = { getPage: (url) => (url.includes('/classroom/c3') ? Promise.resolve(modular) : base.getPage(url)) };
+    const summary = await syncClassroom({ slug: 'demo', outDir, db, fetcher: pages, skip: ['c1', selectionKey('c3', 0)] });
+    const titles = (await readdir(join(outDir, 'transcripts'), { recursive: true })).filter((f) => String(f).endsWith('.md'));
+    expect(titles).toEqual([join('02-modular', '02-module-b', '01-b-one.md')]);
+    expect(summary.coverage.leftOut).toEqual(['Course One', 'Modular › Module A']);
+    expect(summary.coverage.complete).toBe(false);
+    const { readFile } = await import('node:fs/promises');
+    expect(await readFile(join(outDir, 'COVERAGE.md'), 'utf-8')).toMatch(/Left out on purpose[\s\S]*- Course One[\s\S]*- Modular › Module A/);
+  });
+
   it('is complete only when every lesson Skool lists has a file on disk', async () => {
     const open = [{ id: 'c1', metadata: { title: 'Course One', hasAccess: 1 } }];
     const summary = await syncClassroom({ slug: 'demo', outDir, db, fetcher: withTotals(open, 1, 3) });
