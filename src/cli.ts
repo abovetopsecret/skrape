@@ -60,8 +60,10 @@ program
   .option('-c, --concurrency <n>', 'parallel requests', '4')
   .option('--videos', 'also download every lesson video (needs yt-dlp)')
   .option('--resources', 'also save files attached to lessons (PDFs, zips, ...)')
-  .description('Pull a community classroom to disk as transcripts (and optionally videos and attachments)')
-  .action(async (slug: string, options: { out: string; concurrency: string; videos?: boolean; resources?: boolean }) => {
+  .option('--no-playbooks', 'transcripts only: skip the PDF playbook per lesson')
+  .option('--model <name>', 'Claude model that writes the playbooks', 'opus')
+  .description('Pull a community classroom to disk as playbooks, in the same course › module › lesson order as Skool')
+  .action(async (slug: string, options: { out: string; concurrency: string; videos?: boolean; resources?: boolean; playbooks: boolean; model: string }) => {
     const concurrency = parseConcurrency(options.concurrency);
     if (concurrency === null) {
       console.error(
@@ -98,13 +100,15 @@ program
         concurrency,
         videos: options.videos,
         signFile: options.resources ? (fileId) => browser.signFile(fileId) : undefined,
+        playbooks: options.playbooks ? { model: options.model } : undefined,
         onResource: (name, error) => console.log(error
           ? `${paint('red', '✗')} attachment  ${name.slice(0, 60)}  ${paint('dim', error)}`
           : `${paint('green', '↓')} attachment  ${name.slice(0, 60)}`),
         onProgress: (event) => {
           const style = OUTCOME_STYLE[event.outcome];
           const counter = `${event.done}/${event.total}`.padStart(String(event.total).length * 2 + 1);
-          console.log(`${paint(style.color, style.icon)} ${paint('dim', counter)}  ${paint('dim', `${event.course.slice(0, 28)} ›`)} ${event.title.slice(0, 60)}`);
+          const tag = event.phase === 'playbooks' ? `${paint('dim', 'playbook')} ` : '';
+          console.log(`${paint(style.color, style.icon)} ${paint('dim', counter)}  ${tag}${paint('dim', `${event.course.slice(0, 28)} ›`)} ${event.title.slice(0, 60)}`);
         },
       });
 
@@ -151,6 +155,36 @@ program
         db.close();
       }
     }
+  });
+
+program
+  .command('playbooks')
+  .argument('<slug>', 'a community you have already synced')
+  .option('-o, --out <dir>', 'output directory', defaultOutRoot())
+  .option('--model <name>', 'Claude model that writes the playbooks', 'opus')
+  .option('-c, --concurrency <n>', 'playbooks written at once', '3')
+  .description('Write the missing playbook PDFs from transcripts already on disk (no Skool sign-in needed)')
+  .action(async (slug: string, options: { out: string; model: string; concurrency: string }) => {
+    const { buildPlaybooks } = await import('./playbook/index.js');
+    const { hasClaude, CLAUDE_MISSING } = await import('./playbook/generate.js');
+    if (!(await hasClaude())) {
+      console.error(CLAUDE_MISSING);
+      process.exitCode = 1;
+      return;
+    }
+    const outDir = join(resolve(options.out), slug);
+    const counts = await buildPlaybooks(outDir, {
+      model: options.model,
+      concurrency: parseConcurrency(options.concurrency) ?? 3,
+      onLesson: ({ course, title, outcome, done, total, reason }) => {
+        const style = OUTCOME_STYLE[outcome === 'made' ? 'ok' : outcome === 'existing' ? 'skipped' : 'failed'];
+        console.log(`${paint(style.color, style.icon)} ${paint('dim', `${done}/${total}`)}  ${paint('dim', `${course.slice(0, 28)} ›`)} ${title.slice(0, 60)}${reason ? `  ${paint('dim', reason)}` : ''}`);
+      },
+    });
+    console.log(`
+${counts.made} written · ${counts.existing} already on disk · ${counts.failed.length} failed`);
+    console.log(`${paint('dim', 'Saved to')} ${displayPath(join(outDir, 'playbooks'))}`);
+    if (counts.failed.length) process.exitCode = 2;
   });
 
 program

@@ -147,7 +147,8 @@ export function parseCourseTree(payload: unknown, courseTitle: string, slug?: st
   const courseName = parsed.data.props.pageProps.course.course?.name;
   const courseUrl = slug && courseName ? `https://www.skool.com/${slug}/classroom/${courseName}` : null;
 
-  const walk = (nodes: TreeNode[] | undefined, section: string | null): void => {
+  // Folders and lessons share one numbering per level, so a mixed course keeps Skool's order on disk.
+  const walk = (nodes: TreeNode[] | undefined, section: string | null, sectionIndex: number | null, counter = { n: 0 }): void => {
     for (const node of nodes ?? []) {
       // Guard against null or non-object elements that may appear as tombstones/placeholders
       // in real Skool data. These are visibly accounted for as skipped, not silently dropped.
@@ -164,7 +165,7 @@ export function parseCourseTree(payload: unknown, courseTitle: string, slug?: st
       const isSection = Boolean(node.children?.length) && !meta.videoLink;
 
       if (title && isSection) {
-        walk(node.children, title);
+        walk(node.children, title, sectionIndex ?? counter.n++);
         continue;
       }
       if (title) {
@@ -176,6 +177,8 @@ export function parseCourseTree(payload: unknown, courseTitle: string, slug?: st
           index: index++,
           course: courseTitle,
           section,
+          sectionIndex,
+          position: counter.n++,
           url: courseUrl && node.course?.id ? `${courseUrl}?md=${node.course.id}` : null,
           videoUrl: meta.videoLink ?? null,
           durationMs: meta.videoLenMs ?? 0,
@@ -192,11 +195,11 @@ export function parseCourseTree(payload: unknown, courseTitle: string, slug?: st
         // the acceptance-critical lesson count still balances.
         skipped.push({ reason: 'node skipped: no usable title' });
       }
-      walk(node.children, title ?? section);
+      walk(node.children, section, sectionIndex, counter);
     }
   };
 
-  walk(parsed.data.props.pageProps.course.children as TreeNode[] | undefined, null);
+  walk(parsed.data.props.pageProps.course.children as TreeNode[] | undefined, null, null);
   return { items, skipped };
 }
 

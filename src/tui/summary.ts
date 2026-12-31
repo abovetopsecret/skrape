@@ -60,6 +60,8 @@ export function formatSummary(summary: SyncSummary, outDir: string, paint: Paint
   if (videoLine) lines.push(`  ${paint('dim', '▸')} ${'videos'.padEnd(14)} ${videoLine}`);
   const r = summary.resources;
   if (r) lines.push(`  ${paint('dim', '▸')} ${'attachments'.padEnd(14)} ${r.ok} saved · ${r.skip} already on disk · ${r.fail} failed`);
+  const p = summary.playbooks;
+  if (p) lines.push(`  ${paint('dim', '▸')} ${'playbooks'.padEnd(14)} ${p.made} written · ${p.existing} already on disk · ${p.failed.length} failed`);
 
   if (summary.problems.length > 0) {
     lines.push('', paint('bold', `Needs attention (${summary.problems.length})`));

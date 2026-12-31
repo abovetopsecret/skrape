@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { slugify } from '../store/markdown.js';
@@ -17,15 +17,20 @@ export interface LibraryOptions {
 
 /**
  * Where sync put a lesson's video, checking each candidate community folder in order.
- * The db doesn't keep padWidth, so try the widths sync can produce.
+ * The db doesn't keep the folder numbering, so match the lesson's file name inside its course folder;
+ * this finds both the classroom layout (NN-course/NN-module/NN-lesson) and the older flat one.
  */
 export function findVideo(communityDirs: string[], course: string | null, position: number, title: string): string | null {
+  const courseSlug = slugify(course ?? 'uncategorized');
+  const file = new RegExp(`(^|/)\\d+-${slugify(title)}\\.mp4$`);
   for (const communityDir of communityDirs) {
-    const dir = join(communityDir, 'videos', slugify(course ?? 'uncategorized'));
-    for (let width = 2; width <= 5; width++) {
-      const path = join(dir, `${String(position).padStart(width, '0')}-${slugify(title)}.mp4`);
-      if (existsSync(path)) return path;
-    }
+    const root = join(communityDir, 'videos');
+    if (!existsSync(root)) continue;
+    const hits = (readdirSync(root, { recursive: true }) as string[])
+      .filter((rel) => file.test(rel) && new RegExp(`^(\\d+-)?${courseSlug}/`).test(rel));
+    // Two lessons can share a title; the one at this position wins.
+    const exact = hits.find((rel) => new RegExp(`(^|/)0*${position}-`).test(rel.split('/').pop()!));
+    if (hits.length) return join(root, exact ?? hits[0]!);
   }
   return null;
 }

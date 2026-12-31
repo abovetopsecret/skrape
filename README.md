@@ -46,7 +46,7 @@ you through everything:
    too, in case discovery doesn't find one).
 3. Shows you what's about to happen (the community, how many courses were
    found, where files will land) and waits for you to confirm before any
-   work starts. Pick **Transcripts** or **Transcripts + videos**.
+   work starts. Pick **Playbooks**, **Playbooks + videos**, or **Transcripts only**.
 4. Runs the sync with a live progress bar. You can Ctrl+C at any point; it
    cleans up after itself.
 5. Prints a summary: outcome counts, total words, the output path, and a
@@ -57,9 +57,20 @@ From there you can sync another community, re-sync the same one (it's
 incremental: already-fetched lessons are skipped), open the output folder,
 or quit.
 
-Output lands in `~/skrape/<slug>/transcripts/<course>/NN-lesson.md`, and videos
-(if you asked for them) in `~/skrape/<slug>/videos/<course>/NN-lesson.mp4`,
-wherever you run skrape from.
+Everything is laid out the way the classroom is: numbered course, module and
+lesson folders, in Skool's order.
+
+    ~/skrape/<slug>/playbooks/01-course/02-module/03-lesson.pdf     # read this
+    ~/skrape/<slug>/transcripts/01-course/02-module/03-lesson.md    # the raw transcript it came from
+    ~/skrape/<slug>/videos/01-course/02-module/03-lesson.mp4        # if you asked for videos
+
+A **playbook** is a short, designed PDF per lesson: the point in two lines, the
+key numbers, takeaways, the steps, tables and checklists the lesson teaches,
+and timestamps that open the video at that moment. Claude writes it from the
+transcript through your own [Claude Code](https://claude.com/claude-code) login
+(no API key), so install Claude Code and run `claude` once first. Transcripts-only
+syncs don't need it. Folders from skrape 0.4 and earlier are moved into the new
+layout on the next sync, not downloaded again.
 
 ### Browsing your library
 
@@ -101,6 +112,8 @@ The underlying subcommands work directly too, without the guided flow:
     skrape sync <slug> -o ~/notes -c 4  # custom output dir / concurrency
     skrape sync <slug> --videos       # transcripts + every lesson video
     skrape sync <slug> --resources    # transcripts + files attached to lessons (PDFs, zips…)
+    skrape sync <slug> --no-playbooks # transcripts only, no Claude
+    skrape playbooks <slug>           # write missing playbooks from transcripts on disk
     skrape library                    # browse it all in a local web UI
 
 ### Building from source

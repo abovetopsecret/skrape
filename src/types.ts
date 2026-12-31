@@ -13,9 +13,15 @@ export interface ContentItem {
   nativeId: string;
   type: ItemType;
   title: string;
+  /** Position in the whole course (0-based); stable across runs. */
   index: number;
   course: string | null;
   section: string | null;
+  /** Where Skool shows it: the course's place in the classroom, the module's place in the course,
+   *  and the lesson's place within that module (all 0-based). Set by sync and the course parser. */
+  courseIndex?: number;
+  sectionIndex?: number | null;
+  position?: number;
   url: string | null;
   videoUrl: string | null;
   durationMs: number;

@@ -38,6 +38,23 @@ describe('parseCourseList', () => {
 });
 
 describe('parseCourseTree', () => {
+  it('numbers modules within the course and lessons within their module, in Skool order', () => {
+    const mixed = { props: { pageProps: { course: { children: [
+      { course: { id: 'intro', metadata: { title: 'Welcome', videoLink: 'https://www.loom.com/share/w' } }, children: [] },
+      ...treePayload.props.pageProps.course.children,
+      { course: { id: 's2', metadata: { title: 'Section Two' } }, children: [
+        { course: { id: 'l3', metadata: { title: 'Third Lesson' } }, children: [] },
+      ] },
+    ] } } } };
+    const placed = parseCourseTree(mixed, 'My Course').items.map((i) => [i.title, i.section, i.sectionIndex, i.position]);
+    expect(placed).toEqual([
+      ['Welcome', null, null, 0],
+      ['First Lesson', 'Section One', 1, 0],
+      ['Second Lesson', 'Section One', 1, 1],
+      ['Third Lesson', 'Section Two', 2, 0],
+    ]);
+  });
+
   it('flattens nested lessons in document order', () => {
     const { items } = parseCourseTree(treePayload, 'My Course');
     const titles = items.map((i) => i.title);

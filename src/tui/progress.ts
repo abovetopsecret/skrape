@@ -1,6 +1,9 @@
 import type { Outcome, ProgressEvent } from '../sync.js';
 
 export interface ProgressState {
+  phase: 'lessons' | 'playbooks';
+  /** When the current phase began, so the time estimate restarts with it. */
+  phaseStartedAt: number | null;
   total: number;
   done: number;
   counts: Record<Outcome, number>;
@@ -9,6 +12,8 @@ export interface ProgressState {
 
 export function createProgressState(total: number): ProgressState {
   return {
+    phase: 'lessons',
+    phaseStartedAt: null,
     total,
     done: 0,
     counts: { ok: 0, skipped: 0, 'no-video': 0, 'no-access': 0, unavailable: 0, failed: 0 },
@@ -25,7 +30,11 @@ export function createProgressState(total: number): ProgressState {
  * completion order.
  */
 export function applyProgress(state: ProgressState, event: ProgressEvent): ProgressState {
+  const phase = event.phase ?? 'lessons';
+  // A new phase counts from zero: the playbook bar must not inherit the lesson tallies.
+  if (phase !== state.phase) state = { ...createProgressState(event.total), phase, phaseStartedAt: Date.now() };
   return {
+    ...state,
     total: event.total,
     done: event.done,
     counts: { ...state.counts, [event.outcome]: state.counts[event.outcome] + 1 },

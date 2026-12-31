@@ -2,10 +2,12 @@ import { listClassroom, listLessons } from './discover/skool.js';
 import { getTranscript } from './media/index.js';
 import { downloadVideo, hasYtDlp } from './media/download.js';
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { saveResources, type ResourceCounts, type SignFile } from './media/resources.js';
-import { transcriptPath, videoPath, writeTranscript } from './store/markdown.js';
+import { legacyPath, slugify, transcriptPath, videoPath, writeTranscript } from './store/markdown.js';
+import { buildPlaybooks, type PlaybookCounts } from './playbook/index.js';
+import { CLAUDE_MISSING, hasClaude } from './playbook/generate.js';
 import type { Db } from './store/db.js';
 import type { ContentItem, Fetcher } from './types.js';
 
@@ -19,6 +21,8 @@ export interface Problem {
 }
 
 export interface ProgressEvent {
+  /** Lessons are fetched first, then each one becomes a playbook. */
+  phase?: 'lessons' | 'playbooks';
   outcome: Outcome;
   course: string;
   title: string;
@@ -34,6 +38,8 @@ export interface SyncSummary {
   videos?: VideoCounts;
   /** Present only when the sync was asked to save lesson attachments. */
   resources?: ResourceCounts;
+  /** Present only when the sync was asked to write playbooks. */
+  playbooks?: PlaybookCounts;
   coverage: Coverage;
 }
 
@@ -70,6 +76,8 @@ export interface SyncOptions {
   videos?: boolean;
   /** Also save uploaded lesson attachments, signing each download with this. */
   signFile?: SignFile;
+  /** Also write a playbook PDF per lesson with the local Claude Code CLI. */
+  playbooks?: { model?: string };
   onResource?: (name: string, error?: string) => void;
   onProgress?: (event: ProgressEvent) => void;
 }
@@ -110,7 +118,9 @@ interface LessonEntry {
 }
 
 export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> {
-  const { slug, outDir, db, fetcher, concurrency = 4, videos = false, signFile, onResource, onProgress } = options;
+  const { slug, outDir, db, fetcher, concurrency = 4, videos = false, signFile, playbooks, onResource, onProgress } = options;
+
+  if (playbooks && !(await hasClaude())) throw new Error(CLAUDE_MISSING);
 
   if (videos && !(await hasYtDlp())) {
     throw new Error(
@@ -169,7 +179,8 @@ export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> 
     // a width per course, based on that course's own lesson count, and carry it alongside each
     // lesson so it's never looked up by a course-title key that two courses could share.
     const padWidth = Math.max(2, String(items.length).length);
-    for (const item of items) lessonEntries.push({ item, padWidth });
+    const courseIndex = courses.indexOf(course);
+    for (const item of items) lessonEntries.push({ item: { ...item, courseIndex }, padWidth });
 
     // A node that parsed but had no usable title (or was a null/non-object tombstone) must not
     // vanish uncounted — the acceptance criterion is a lesson count. Fold it into 'failed' rather
@@ -233,6 +244,7 @@ export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> 
       }
 
       if (!item.hasAccess) return record('no-access', item, 'lesson locked');
+      await moveLegacy(outDir, item, padWidth);
       if (!item.videoUrl) {
         const writeError = await writeWithoutTranscript(item, padWidth, 'this lesson has no video');
         return record(writeError ? 'failed' : 'no-video', item, writeError ?? 'lesson has no video attached');
@@ -311,6 +323,23 @@ export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> 
     for (const failure of failures) problems.push({ outcome: 'failed', ...failure });
   }
 
+  await removeEmptyLegacyDirs(outDir, courses.map((c) => c.title));
+
+  let playbookCounts: PlaybookCounts | undefined;
+  if (playbooks) {
+    playbookCounts = await buildPlaybooks(outDir, {
+      model: playbooks.model,
+      onLesson: ({ course, title, outcome, done: n, total: of }) => {
+        try {
+          onProgress?.({ phase: 'playbooks', outcome: outcome === 'made' ? 'ok' : outcome === 'existing' ? 'skipped' : 'failed', course, title, done: n, total: of });
+        } catch {
+          // cosmetic
+        }
+      },
+    });
+    for (const f of playbookCounts.failed) problems.push({ outcome: 'failed', course: 'playbook', title: f.lesson, reason: f.reason });
+  }
+
   const coverage = measureCoverage(courses, totals, lessonEntries, problems, outDir);
   try {
     await writeCoverageReport(outDir, slug, coverage);
@@ -320,7 +349,38 @@ export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> 
   }
 
   db.markSynced(slug);
-  return { counts, problems, totalWords, videos: videoCounts, resources: resourceCounts, coverage };
+  return { counts, problems, totalWords, videos: videoCounts, resources: resourceCounts, playbooks: playbookCounts, coverage };
+}
+
+/** Move a lesson's transcript and video from the pre-0.5 flat layout into the classroom layout. */
+async function moveLegacy(outDir: string, item: ContentItem, padWidth: number): Promise<void> {
+  for (const [kind, ext, to] of [['transcripts', 'md', transcriptPath], ['videos', 'mp4', videoPath]] as const) {
+    const from = legacyPath(outDir, kind, ext, item, padWidth);
+    const dest = to(outDir, item, padWidth);
+    if (from === dest || !existsSync(from) || existsSync(dest)) continue;
+    try {
+      await mkdir(dirname(dest), { recursive: true });
+      await rename(from, dest);
+    } catch {
+      // Not moved: the lesson is fetched again into the new place, the old file stays put.
+    }
+  }
+}
+
+/** The old flat course folders, once emptied by moveLegacy (a stray .DS_Store doesn't count). */
+async function removeEmptyLegacyDirs(outDir: string, courseTitles: string[]): Promise<void> {
+  for (const kind of ['transcripts', 'videos']) {
+    for (const title of courseTitles) {
+      const dir = join(outDir, kind, slugify(title));
+      try {
+        const left = (await readdir(dir)).filter((name) => name !== '.DS_Store');
+        if (left.length) continue;
+        await rm(dir, { recursive: true });
+      } catch {
+        // Missing folder: nothing to clean.
+      }
+    }
+  }
 }
 
 function measureCoverage(

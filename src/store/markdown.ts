@@ -15,11 +15,24 @@ export function slugify(text: string, maxLength = 60): string {
   return cleaned || 'untitled';
 }
 
-function lessonPath(outDir: string, kind: string, ext: string, item: ContentItem, padWidth: number): string {
-  const course = slugify(item.course ?? 'uncategorized');
+const numbered = (n: number, width: number, title: string) => `${String(n + 1).padStart(width, '0')}-${slugify(title)}`;
+
+/** Mirrors the classroom: NN-course/NN-module/NN-lesson, numbered from 1 in Skool's order. */
+export function lessonRelPath(item: ContentItem, padWidth = 2): string {
   const width = Math.max(2, padWidth);
-  const name = `${String(item.index).padStart(width, '0')}-${slugify(item.title)}.${ext}`;
-  return join(outDir, kind, course, name);
+  const course = item.courseIndex === undefined ? slugify(item.course ?? 'uncategorized') : numbered(item.courseIndex, 2, item.course ?? 'uncategorized');
+  const section = item.section && item.sectionIndex != null ? [numbered(item.sectionIndex, width, item.section)] : [];
+  return join(course, ...section, numbered(item.position ?? item.index, width, item.title));
+}
+
+/** Where skrape before 0.5 put a lesson, so a re-sync can move old files instead of fetching them again. */
+export function legacyPath(outDir: string, kind: string, ext: string, item: ContentItem, padWidth = 2): string {
+  const name = `${String(item.index).padStart(Math.max(2, padWidth), '0')}-${slugify(item.title)}.${ext}`;
+  return join(outDir, kind, slugify(item.course ?? 'uncategorized'), name);
+}
+
+function lessonPath(outDir: string, kind: string, ext: string, item: ContentItem, padWidth: number): string {
+  return join(outDir, kind, `${lessonRelPath(item, padWidth)}.${ext}`);
 }
 
 export function transcriptPath(outDir: string, item: ContentItem, padWidth = 2): string {
@@ -59,6 +72,7 @@ export async function writeTranscript(
       (cleanSection ? `  |  Section: ${cleanSection}` : '') +
       `  |  ${minutes} min  |  ${meta.wordCount.toLocaleString('en-US')} words`,
     `> Source: ${meta.sourceUrl}`,
+    ...(item.url ? [`> Lesson: ${item.url}`] : []),
     '',
     ...(item.bodyText ? [item.bodyText, ''] : []),
     ...(item.resources?.length

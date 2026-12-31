@@ -50,7 +50,7 @@ describe('syncClassroom with videos', () => {
   it('downloads each video once and reports failures with a reason', async () => {
     const first = await syncClassroom({ slug: 'demo', outDir, db, fetcher, videos: true });
     expect(first.videos).toEqual({ downloaded: 1, existing: 0, failed: 1 });
-    expect(await readdir(join(outDir, 'videos', 'course'))).toEqual(['00-good.mp4']);
+    expect(await readdir(join(outDir, 'videos', '01-course'))).toEqual(['01-good.mp4']);
     expect(first.problems.find((p) => p.title === 'Bad')?.reason).toContain('video download: ERROR');
 
     const second = await syncClassroom({ slug: 'demo', outDir, db, fetcher, videos: true });

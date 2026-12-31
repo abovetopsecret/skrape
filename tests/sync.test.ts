@@ -53,6 +53,22 @@ describe('syncClassroom', () => {
     expect(summary.counts.ok).toBe(1);
   });
 
+  it('moves transcripts from the old flat layout instead of fetching them again', async () => {
+    const { mkdir, readFile, rename } = await import('node:fs/promises');
+    const { existsSync } = await import('node:fs');
+    await syncClassroom({ slug: 'demo', outDir, db, fetcher });
+    // Put the lesson where 0.4 kept it, as a library synced before the classroom layout would have it.
+    const current = join(outDir, 'transcripts', '01-course-one', '01-with-video.md');
+    await mkdir(join(outDir, 'transcripts', 'course-one'), { recursive: true });
+    await writeFile(current, 'kept from 0.4');
+    await rename(current, join(outDir, 'transcripts', 'course-one', '00-with-video.md'));
+
+    const summary = await syncClassroom({ slug: 'demo', outDir, db, fetcher });
+    expect(summary.counts.skipped).toBe(1);
+    expect(await readFile(current, 'utf-8')).toBe('kept from 0.4');
+    expect(existsSync(join(outDir, 'transcripts', 'course-one'))).toBe(false);
+  });
+
   it('buckets a lesson with no video separately from a failure', async () => {
     const summary = await syncClassroom({ slug: 'demo', outDir, db, fetcher });
     expect(summary.counts['no-video']).toBe(1);
@@ -60,12 +76,12 @@ describe('syncClassroom', () => {
 
   it('still writes a file for lessons with no transcript, without clobbering a real one', async () => {
     await syncClassroom({ slug: 'demo', outDir, db, fetcher });
-    const files = await readdir(join(outDir, 'transcripts', 'course-one'));
-    expect(files.sort()).toEqual(['00-with-video.md', '01-no-video.md', '02-bad-video.md']);
+    const files = await readdir(join(outDir, 'transcripts', '01-course-one'));
+    expect(files.sort()).toEqual(['01-with-video.md', '02-no-video.md', '03-bad-video.md']);
     const { readFile } = await import('node:fs/promises');
-    expect(await readFile(join(outDir, 'transcripts', 'course-one', '01-no-video.md'), 'utf-8')).toContain('no video');
+    expect(await readFile(join(outDir, 'transcripts', '01-course-one', '02-no-video.md'), 'utf-8')).toContain('no video');
     await syncClassroom({ slug: 'demo', outDir, db, fetcher });
-    expect(await readFile(join(outDir, 'transcripts', 'course-one', '00-with-video.md'), 'utf-8')).toContain('word0');
+    expect(await readFile(join(outDir, 'transcripts', '01-course-one', '01-with-video.md'), 'utf-8')).toContain('word0');
   });
 
   it('records an uncaptioned video as unavailable with a reason, never dropping it', async () => {
@@ -323,10 +339,10 @@ describe('syncClassroom — course-level and per-lesson resilience', () => {
     const summary = await syncClassroom({ slug: 'demo', outDir, db, fetcher: bigFetcher });
     expect(summary.counts.ok).toBe(LESSON_COUNT);
 
-    const dir = join(outDir, 'transcripts', 'big-course');
+    const dir = join(outDir, 'transcripts', '01-big-course');
     const files = await readdir(dir);
-    expect(files.some((f) => /^000-/.test(f))).toBe(true);
-    expect(files.some((f) => /^119-/.test(f))).toBe(true);
+    expect(files.some((f) => /^001-/.test(f))).toBe(true);
+    expect(files.some((f) => /^120-/.test(f))).toBe(true);
   });
 });
 
@@ -339,7 +355,7 @@ describe('syncClassroom — resume is per output folder', () => {
       const summary = await syncClassroom({ slug: 'demo', outDir: second, db, fetcher });
       expect(summary.counts.ok).toBe(1);
       expect(summary.counts.skipped).toBe(0);
-      expect(await readdir(join(second, 'transcripts', 'course-one'))).toContain('00-with-video.md');
+      expect(await readdir(join(second, 'transcripts', '01-course-one'))).toContain('01-with-video.md');
     } finally {
       db.close();
     }

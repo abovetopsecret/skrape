@@ -24,6 +24,7 @@ export interface AppControllers {
     outDir: string,
     onProgress: (event: ProgressEvent) => void,
     videos: boolean,
+    playbooks: boolean,
   ) => Promise<SyncSummary>;
 }
 
@@ -36,7 +37,7 @@ type Step =
   | { kind: 'manual-slug'; value: string; error: string | null }
   | { kind: 'counting'; slug: string; name: string }
   | { kind: 'confirming'; slug: string; name: string; courseCount: number; outDir: string; notice?: string }
-  | { kind: 'syncing'; slug: string; name: string; courseCount: number; outDir: string; videos: boolean; startedAt: number; progress: ProgressState }
+  | { kind: 'syncing'; slug: string; name: string; courseCount: number; outDir: string; videos: boolean; playbooks: boolean; startedAt: number; progress: ProgressState }
   | { kind: 'done'; slug: string; name: string; courseCount: number; outDir: string; elapsedMs: number; summary: SyncSummary }
   | { kind: 'error'; message: string };
 
@@ -144,14 +145,15 @@ function Timing({ startedAt, done, total }: { startedAt: number; done: number; t
   );
 }
 
-type SyncMode = 'transcripts' | 'videos' | 'quit';
+type SyncMode = 'playbooks' | 'videos' | 'transcripts' | 'quit';
 
 const YT_DLP_MISSING =
   'Video downloads need yt-dlp, which isn\'t installed. In another terminal run: brew install yt-dlp ffmpeg (or see github.com/yt-dlp/yt-dlp), then pick again.';
 
 const MODE_ITEMS: Array<{ label: string; value: SyncMode; hint?: string }> = [
-  { label: 'Transcripts', value: 'transcripts', hint: 'fast · text only' },
-  { label: 'Transcripts + videos', value: 'videos', hint: 'needs yt-dlp · large download' },
+  { label: 'Playbooks', value: 'playbooks', hint: 'a PDF guide per lesson · uses Claude Code' },
+  { label: 'Playbooks + videos', value: 'videos', hint: 'needs yt-dlp · large download' },
+  { label: 'Transcripts only', value: 'transcripts', hint: 'fast · raw text, no Claude' },
   { label: 'Quit', value: 'quit' },
 ];
 
@@ -285,14 +287,14 @@ export function App({ controllers }: { controllers: AppControllers }): React.JSX
   React.useEffect(() => {
     if (step.kind !== 'syncing') return;
     let cancelled = false;
-    const { slug, name, courseCount, outDir, videos, startedAt } = step;
+    const { slug, name, courseCount, outDir, videos, playbooks, startedAt } = step;
     controllers
       .runSync(slug, outDir, (event) => {
         if (cancelled) return;
         setStep((previous) =>
           previous.kind === 'syncing' ? { ...previous, progress: applyProgress(previous.progress, event) } : previous,
         );
-      }, videos)
+      }, videos, playbooks)
       .then((summary) => {
         if (!cancelled) setStep({ kind: 'done', slug, name, courseCount, outDir, elapsedMs: Date.now() - startedAt, summary });
       })
@@ -452,6 +454,7 @@ export function App({ controllers }: { controllers: AppControllers }): React.JSX
                   setStep({
                     kind: 'syncing', slug, name, courseCount, outDir,
                     videos: mode === 'videos',
+                    playbooks: mode !== 'transcripts',
                     startedAt: Date.now(),
                     progress: createProgressState(0),
                   });
@@ -482,8 +485,8 @@ export function App({ controllers }: { controllers: AppControllers }): React.JSX
         return (
           <Box flexDirection="column">
             <Text>
-              Syncing <Text bold>{step.name}</Text>
-              <Text dimColor>{step.videos ? '  · transcripts + videos' : '  · transcripts'}</Text>
+              {progress.phase === 'playbooks' ? 'Writing playbooks for ' : 'Syncing '}<Text bold>{step.name}</Text>
+              <Text dimColor>{`  · ${step.playbooks ? 'playbooks' : 'transcripts'}${step.videos ? ' + videos' : ''}`}</Text>
             </Text>
             <Text> </Text>
             <Text color={ACCENT}>{formatProgressBar(progress.done, progress.total, 32)}</Text>
@@ -494,7 +497,7 @@ export function App({ controllers }: { controllers: AppControllers }): React.JSX
             )}
             <Text> </Text>
             <OutcomeChips counts={progress.counts} always={['ok']} />
-            <Timing startedAt={step.startedAt} done={progress.done} total={progress.total} />
+            <Timing startedAt={progress.phaseStartedAt ?? step.startedAt} done={progress.done} total={progress.total} />
           </Box>
         );
       }

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { slugify, transcriptPath, writeTranscript } from '../../src/store/markdown.js';
+import { legacyPath, slugify, transcriptPath, writeTranscript } from '../../src/store/markdown.js';
 import type { ContentItem } from '../../src/types.js';
 
 const item: ContentItem = {
@@ -31,63 +31,32 @@ describe('slugify', () => {
 });
 
 describe('transcriptPath', () => {
-  it('nests by course and zero-pads the index for sort order', () => {
-    const path = transcriptPath('/out', item);
-    expect(path).toBe('/out/transcripts/facebook-ads-masterclass-20/03-how-to-create-a-fb-ad-account.md');
+  it('mirrors the classroom: numbered course, module and lesson folders, counted from 1', () => {
+    const placed = { ...item, courseIndex: 1, sectionIndex: 0, position: 2 };
+    expect(transcriptPath('/out', placed)).toBe(
+      '/out/transcripts/02-facebook-ads-masterclass-20/01-prepare-ad-account/03-how-to-create-a-fb-ad-account.md');
   });
 
-  it('zero-pads index 5 to 05 with default width', () => {
-    const testItem = { ...item, index: 5 };
-    const path = transcriptPath('/out', testItem);
-    expect(path).toContain('/05-');
+  it('puts a lesson outside any module straight in its course folder', () => {
+    const loose = { ...item, section: null, courseIndex: 0, sectionIndex: null, position: 0 };
+    expect(transcriptPath('/out', loose)).toBe('/out/transcripts/01-facebook-ads-masterclass-20/01-how-to-create-a-fb-ad-account.md');
   });
 
-  it('does not truncate index 100 with default width (documents sort order loss)', () => {
-    const testItem = { ...item, index: 100 };
-    const path = transcriptPath('/out', testItem);
-    expect(path).toContain('/100-');
+  it('falls back to the course-wide index when no position is known', () => {
+    expect(transcriptPath('/out', item)).toBe('/out/transcripts/facebook-ads-masterclass-20/04-how-to-create-a-fb-ad-account.md');
   });
 
-  it('pads index 5 to 0005 with padWidth 4', () => {
-    const testItem = { ...item, index: 5 };
-    const path = transcriptPath('/out', testItem, 4);
-    expect(path).toContain('/0005-');
+  it('pads to padWidth so 9, 10, 99, 100 sort in order', () => {
+    const names = [8, 9, 98, 99].map((index) => transcriptPath('/out', { ...item, index }, 3).split('/').pop());
+    expect([...names].sort()).toEqual(names);
+    expect(names[0]).toMatch(/^009-/);
+    expect(names[3]).toMatch(/^100-/);
   });
+});
 
-  it('sorts correctly up to padWidth: lexicographic order of indexes 9,10,99,100 at padWidth 3', () => {
-    const indexes = [9, 10, 99, 100];
-    const paths = indexes.map((idx) => {
-      const testItem = { ...item, index: idx };
-      return transcriptPath('/out', testItem, 3);
-    });
-    // Extract just the filename part for sorting test
-    const filenames = paths.map((p) => p.split('/').pop() ?? '');
-    const sorted = [...filenames].sort();
-    // With padWidth 3: 009, 010, 099, 100 should sort correctly
-    expect(sorted).toEqual([
-      '009-how-to-create-a-fb-ad-account.md',
-      '010-how-to-create-a-fb-ad-account.md',
-      '099-how-to-create-a-fb-ad-account.md',
-      '100-how-to-create-a-fb-ad-account.md',
-    ]);
-  });
-
-  it('demonstrates sort order loss at padWidth 2: indexes 9,10,99,100', () => {
-    const indexes = [9, 10, 99, 100];
-    const paths = indexes.map((idx) => {
-      const testItem = { ...item, index: idx };
-      return transcriptPath('/out', testItem, 2);
-    });
-    const filenames = paths.map((p) => p.split('/').pop() ?? '');
-    const sorted = [...filenames].sort();
-    // With padWidth 2: 09, 10, 99, 100
-    // Lexicographically: 09, 10, 100, 99 (wrong order!)
-    expect(sorted).toEqual([
-      '09-how-to-create-a-fb-ad-account.md',
-      '10-how-to-create-a-fb-ad-account.md',
-      '100-how-to-create-a-fb-ad-account.md',
-      '99-how-to-create-a-fb-ad-account.md',
-    ]);
+describe('legacyPath', () => {
+  it('is the pre-0.5 flat layout, so old files can be moved', () => {
+    expect(legacyPath('/out', 'transcripts', 'md', item)).toBe('/out/transcripts/facebook-ads-masterclass-20/03-how-to-create-a-fb-ad-account.md');
   });
 });
 
@@ -133,7 +102,7 @@ describe('writeTranscript', () => {
 
   it('supports optional padWidth parameter for writeTranscript', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'skool-'));
-    const highIndexItem = { ...item, index: 100 };
+    const highIndexItem = { ...item, index: 99 };
     const path = await writeTranscript(dir, highIndexItem, 'body', {
       wordCount: 1,
       sourceUrl: 'u',

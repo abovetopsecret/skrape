@@ -131,17 +131,17 @@ a { color: var(--phos); }
 // ============================================================================
 const delivery = {
   name: "skrape",
-  tagline: "Read Skool courses instead of watching them. Clean, timestamped transcripts of every lesson, and every video if you want them.",
-  version: "0.4.1",
-  date: "November 23, 2026",
+  tagline: "Read Skool courses instead of watching them. A short, designed playbook PDF for every lesson, laid out course by course and module by module just like the classroom.",
+  version: "0.5.0",
+  date: "December 30, 2026",
   installURL: "https://skrape.abovetopsecret.ai/install",
-  requires: "macOS or Linux, Node 22.13+ (the installer sets it up if you have Homebrew), a Skool community you belong to",
+  requires: "macOS or Linux, Node 22.13+ (the installer sets it up if you have Homebrew), a Skool community you belong to, Claude Code signed in for playbooks",
   steps: [
     "Run the command. It installs skrape and opens it.",
     "Sign in to Skool once in the browser window it opens. You type your password, skrape never sees it.",
     "Pick a community with the arrow keys.",
-    "Choose Transcripts, or Transcripts + videos.",
-    "Read. Everything lands in ~/skrape/<community>/, one file per lesson.",
+    "Choose Playbooks, Playbooks + videos, or Transcripts only.",
+    "Read. Everything lands in ~/skrape/<community>/playbooks/, one PDF per lesson, in the same course and module folders as Skool.",
     "Browse it all in the skrape library app (download below), or run skrape library to open it in your browser."
   ],
   app: {
@@ -158,12 +158,15 @@ const delivery = {
   },
   usage: [
     ["skrape", "the guided flow"],
-    ["skrape sync <slug>", "transcripts for skool.com/<slug>, no questions asked"],
-    ["skrape sync <slug> --videos", "transcripts plus every lesson video"],
+    ["skrape sync <slug>", "playbooks for skool.com/<slug>, no questions asked"],
+    ["skrape sync <slug> --videos", "playbooks plus every lesson video"],
+    ["skrape sync <slug> --no-playbooks", "transcripts only, no Claude needed"],
+    ["skrape playbooks <slug>", "write any missing playbooks from transcripts already saved"],
     ["skrape library", "your skraped courses in a local web library"],
     ["skrape login", "sign in again if your session expires"]
   ],
   changelog: [
+    ["0.5.0", "Dec 30, 2026", ["Playbooks: every lesson becomes a short, designed PDF with the point in two lines, the key numbers, takeaways, steps, tables and checklists, and timestamps that open the video at that moment. Claude writes them through your own Claude Code sign-in, no API key.", "Output follows the classroom: numbered course, module and lesson folders in Skool's order. Folders from earlier versions are moved into place on the next sync, not downloaded again.", "skrape playbooks <slug> writes any missing playbooks from transcripts already on disk; skrape sync --no-playbooks keeps transcripts only."]],
     ["0.4.1", "Nov 23, 2026", ["Closing the sign-in window on a Mac no longer leaves skrape login stuck. It closes the browser and tells you to sign in again."]],
     ["0.4.0", "Nov 21, 2026", ["Every sync is checked against Skool's own count of courses and lessons. The summary opens with Complete, INCOMPLETE or UNVERIFIED, names any locked course, and COVERAGE.md in the output folder lists every lesson not saved. An incomplete run exits with code 2, so scripts notice too.", "Save the files attached to lessons with --resources (PDFs, zips, worksheets). Links to outside docs are collected in resources/LINKS.md.", "Lessons with no video, or whose video has no transcript, still get a file, so nothing quietly drops out of the folder.", "A lapsed membership or expired sign-in is named plainly, with what to do next.", "skrape tells you once a day when a newer version is out."]],
     ["0.3.0", "Oct 16, 2026", ["skrape library for Mac: a desktop app for everything you have skraped. Nothing needs to be running in a terminal.", "skrape library: a local web library of everything you have skraped. Search every transcript at once, read lesson by lesson, and play downloaded videos next to the text. Click a timestamp to jump the video there; the transcript follows along as it plays. Videos are found wherever you saved them, including a custom -o folder. Lessons now keep their description and resources (docs, worksheets, uploaded files), in the library and at the top of each transcript. Runs on your machine only, nothing is uploaded."]],
