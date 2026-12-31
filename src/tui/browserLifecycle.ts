@@ -6,6 +6,8 @@ import type { Fetcher } from '../types.js';
  * release it.
  */
 export interface CloseableFetcher extends Fetcher {
+  /** Signed download URL for a file uploaded to Skool (BrowserFetcher has it; test fakes may not). */
+  signFile?(fileId: string): Promise<string>;
   close(): Promise<void>;
 }
 
@@ -58,6 +60,8 @@ export interface BrowserLifecycle {
    * every call after that.
    */
   getFetcher(): Fetcher;
+  /** Signed download URL for a Skool upload, through the same browser getFetcher() uses. */
+  signFile(fileId: string): Promise<string>;
   /**
    * Closes whichever browser instance is currently live, if any. Safe to
    * call when nothing was ever created and safe to call more than once.
@@ -100,6 +104,14 @@ function wrapLaunchErrors(browser: CloseableFetcher): CloseableFetcher {
         throw translateLaunchError(error);
       }
     },
+    async signFile(fileId: string): Promise<string> {
+      if (!browser.signFile) throw new Error('this browser cannot download Skool files');
+      try {
+        return await browser.signFile(fileId);
+      } catch (error) {
+        throw translateLaunchError(error);
+      }
+    },
     async close(): Promise<void> {
       try {
         await browser.close();
@@ -120,6 +132,7 @@ export function createBrowserLifecycle(deps: BrowserLifecycleDeps): BrowserLifec
   let current: CloseableFetcher | null = null;
   let loginContext: LoginContextHandle | null = null;
   let sharedFetcher: Fetcher | null = null;
+  let sharedBrowser: CloseableFetcher | null = null;
 
   async function closeCurrent(): Promise<void> {
     const browser = current;
@@ -176,9 +189,15 @@ export function createBrowserLifecycle(deps: BrowserLifecycleDeps): BrowserLifec
       if (!sharedFetcher) {
         const browser = wrapLaunchErrors(makeBrowserFetcher());
         current = browser;
+        sharedBrowser = browser;
         sharedFetcher = new ResilientFetcher(http, async () => browser, isLoggedIn);
       }
       return sharedFetcher;
+    },
+
+    async signFile(fileId: string): Promise<string> {
+      this.getFetcher();
+      return sharedBrowser!.signFile!(fileId);
     },
 
     cleanup: closeCurrent,

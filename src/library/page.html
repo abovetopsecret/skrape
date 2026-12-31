@@ -79,6 +79,8 @@ h1 { font: 44px/1.02 "VT323", var(--mono); color: var(--phos); text-shadow: 0 0 
 .res a { display: flex; gap: 10px; padding: 5px 0; color: var(--ink); text-decoration: none; }
 .res a:hover { color: var(--phos); }
 .res a span { color: var(--ink-3); flex: none; }
+.res .sec b { color: var(--amber); font-weight: normal; }
+.res a.hand small { color: var(--amber); white-space: normal; text-align: right; max-width: 55%; }
 .res a small { color: var(--ink-3); margin-left: auto; padding-left: 12px; white-space: nowrap; }
 .desc { color: var(--ink-2); border-left: 2px solid var(--ink-3); padding-left: 14px; margin-bottom: 22px; white-space: pre-wrap; }
 .tx.seekable p, .tx.seekable mark { scroll-margin-top: 48vh; }
@@ -270,6 +272,17 @@ function resourcesHtml(it) {
   return rows ? '<div class="res"><div class="sec">resources · ' + list.length + '</div>' + rows + '</div>' : '';
 }
 
+// What sync recorded for the lesson: files it saved open from disk, the rest link out with why to grab them by hand.
+function filesHtml(it) {
+  if (!it.files?.length) return resourcesHtml(it);
+  const safe = (u) => /^https?:\/\//.test(u || '') ? u : null;
+  const manual = it.files.filter((f) => !f.saved).length;
+  const rows = it.files.map((f, n) => f.saved
+    ? '<a href="/file?id=' + encodeURIComponent(it.id) + '&n=' + n + '" target="_blank" rel="noreferrer"><span>↓</span>' + esc(f.title) + (f.name && f.name !== f.title ? ' <span>' + esc(f.name) + '</span>' : '') + '<small>' + esc(f.kind) + ' · saved</small></a>'
+    : '<a class="hand"' + (safe(f.url) ? ' href="' + esc(f.url) + '" target="_blank" rel="noreferrer"' : '') + '><span>↗</span>' + esc(f.title) + '<small>' + esc(f.reason || f.kind) + '</small></a>').join('');
+  return '<div class="res"><div class="sec">files · ' + it.files.length + (manual ? ' · <b>' + manual + ' to download by hand</b>' : '') + '</div>' + rows + '</div>';
+}
+
 async function lesson(id, q) {
   const it = await api('/api/item?id=' + encodeURIComponent(id));
   if (!it) return home();
@@ -298,10 +311,10 @@ async function lesson(id, q) {
     '<h1>' + esc(it.title) + '</h1>' +
     '<div class="meta">' + (minutes ? '<span><b>' + minutes + ' min</b> to watch</span>' : '') + (it.word_count ? '<span><b>' + Math.max(1, Math.round(it.word_count / READ_WPM)) + ' min</b> to read</span><span><b>' + fmtNum(it.word_count) + '</b> words</span>' : '') + '</div>' +
     '<div class="tools">' + (it.has_playbook ? '<button class="btn" data-view="playbook">playbook</button><button class="btn" data-view="transcript">transcript</button>' : '') + (it.text ? '<button class="btn" id="copy">copy text</button>' : '') + (it.has_video ? '<button class="btn on" id="follow">follow video</button>' : '') + (it.url ? '<a class="btn" href="' + esc(it.url) + '" target="_blank" rel="noreferrer">open on skool ↗</a>' : '') + '</div>' +
+    filesHtml(it) +
     (it.has_video ? '<div class="player"><video id="vid" controls preload="metadata" src="/video?id=' + encodeURIComponent(id) + '"></video></div>' : '') +
     (it.has_playbook ? '<div class="pdf" id="pb"><iframe title="Playbook" src="/playbook?id=' + encodeURIComponent(id) + '#view=FitH&navpanes=0"></iframe></div>' : '') +
     '<div id="txwrap">' + (it.body_text ? '<div class="desc">' + esc(it.body_text) + '</div>' : '') +
-    resourcesHtml(it) +
     missing + '<div class="tx' + (it.has_video ? ' seekable' : '') + '" id="tx">' + paras + '</div></div>' +
     '<div class="pager">' + (prev ? '<a href="#/l/' + encodeURIComponent(prev.id) + '"><small>‹ previous</small>' + esc(prev.title) + '</a>' : '<span></span>') + (next ? '<a href="#/l/' + encodeURIComponent(next.id) + '" style="text-align:right"><small>next ›</small>' + esc(next.title) + '</a>' : '') + '</div>' +
     '</div>';

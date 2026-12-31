@@ -60,10 +60,11 @@ program
   .option('-c, --concurrency <n>', 'parallel requests', '4')
   .option('--videos', 'also download every lesson video (needs yt-dlp)')
   .option('--resources', 'also save files attached to lessons (PDFs, zips, ...)')
+  .option('--no-external', 'skip auto-downloading linked Google Sheets/Docs/Slides/Drive & direct files')
   .option('--no-playbooks', 'transcripts only: skip the PDF playbook per lesson')
   .option('--model <name>', 'Claude model that writes the playbooks', 'opus')
   .description('Pull a community classroom to disk as playbooks, in the same course › module › lesson order as Skool')
-  .action(async (slug: string, options: { out: string; concurrency: string; videos?: boolean; resources?: boolean; playbooks: boolean; model: string }) => {
+  .action(async (slug: string, options: { out: string; concurrency: string; videos?: boolean; resources?: boolean; external: boolean; playbooks: boolean; model: string }) => {
     const concurrency = parseConcurrency(options.concurrency);
     if (concurrency === null) {
       console.error(
@@ -100,10 +101,18 @@ program
         concurrency,
         videos: options.videos,
         signFile: options.resources ? (fileId) => browser.signFile(fileId) : undefined,
+        externalResources: options.external,
         playbooks: options.playbooks ? { model: options.model } : undefined,
         onResource: (name, error) => console.log(error
           ? `${paint('red', '✗')} attachment  ${name.slice(0, 60)}  ${paint('dim', error)}`
           : `${paint('green', '↓')} attachment  ${name.slice(0, 60)}`),
+        onExternal: (event) => {
+          if (event.status === 'saved') {
+            console.log(`${paint('green', '↓')} ${event.kind.toLowerCase().padEnd(11)} ${event.name.slice(0, 60)}`);
+          } else if (event.status === 'manual') {
+            console.log(`${paint('yellow', '⚠')} manual dl   ${event.name.slice(0, 48)}  ${paint('dim', event.reason ?? '')}`);
+          }
+        },
         onProgress: (event) => {
           const style = OUTCOME_STYLE[event.outcome];
           const counter = `${event.done}/${event.total}`.padStart(String(event.total).length * 2 + 1);

@@ -5,6 +5,14 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { saveResources, type ResourceCounts, type SignFile } from './media/resources.js';
+import {
+  saveExternalResources,
+  writeLessonFilesIndex,
+  writeManualDownloadsReport,
+  type ExternalResourceCounts,
+  type ExternalResourceOptions,
+  type ManualDownload,
+} from './media/external.js';
 import { legacyPath, slugify, transcriptPath, videoPath, writeTranscript } from './store/markdown.js';
 import { buildPlaybooks, type PlaybookCounts } from './playbook/index.js';
 import { CLAUDE_MISSING, hasClaude } from './playbook/generate.js';
@@ -38,6 +46,10 @@ export interface SyncSummary {
   videos?: VideoCounts;
   /** Present only when the sync was asked to save lesson attachments. */
   resources?: ResourceCounts;
+  /** External templates/docs/sheets/files found in lesson descriptions & resources. */
+  external?: ExternalResourceCounts;
+  /** Templates, private docs, folders, or uploads that could not be auto-downloaded. */
+  manualDownloads?: ManualDownload[];
   /** Present only when the sync was asked to write playbooks. */
   playbooks?: PlaybookCounts;
   coverage: Coverage;
@@ -76,9 +88,14 @@ export interface SyncOptions {
   videos?: boolean;
   /** Also save uploaded lesson attachments, signing each download with this. */
   signFile?: SignFile;
+  /** Auto-download public linked files (Google Sheets/Docs/Slides/Drive, PDFs) & write MANUAL_DOWNLOADS.md (default true). */
+  externalResources?: boolean;
+  /** Custom fetch implementation for external linked files (primarily for tests). */
+  externalFetch?: typeof fetch;
   /** Also write a playbook PDF per lesson with the local Claude Code CLI. */
   playbooks?: { model?: string };
   onResource?: (name: string, error?: string) => void;
+  onExternal?: ExternalResourceOptions['onExternal'];
   onProgress?: (event: ProgressEvent) => void;
 }
 
@@ -118,7 +135,10 @@ interface LessonEntry {
 }
 
 export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> {
-  const { slug, outDir, db, fetcher, concurrency = 4, videos = false, signFile, playbooks, onResource, onProgress } = options;
+  const {
+    slug, outDir, db, fetcher, concurrency = 4, videos = false, signFile,
+    externalResources = true, externalFetch, playbooks, onResource, onExternal, onProgress,
+  } = options;
 
   if (playbooks && !(await hasClaude())) throw new Error(CLAUDE_MISSING);
 
@@ -317,10 +337,65 @@ export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> 
 
   // Sequential and throttled on purpose, after the lessons, so Skool's rate limit can't stall transcripts.
   let resourceCounts: ResourceCounts | undefined;
+  const manualDownloads: ManualDownload[] = [];
+  const allItems = lessonEntries.map((e) => e.item);
   if (signFile) {
-    const { counts: saved, failures } = await saveResources(outDir, lessonEntries.map((e) => e.item), signFile, { onFile: onResource });
+    const { counts: saved, failures } = await saveResources(outDir, allItems, signFile, { onFile: onResource });
     resourceCounts = saved;
-    for (const failure of failures) problems.push({ outcome: 'failed', ...failure });
+    for (const failure of failures) {
+      problems.push({ outcome: 'failed', ...failure });
+      const [lessonTitle, fileName] = failure.title.split(' › ');
+      const matched = allItems.find((i) => (i.course ?? 'Uncategorized') === failure.course && i.title === lessonTitle);
+      manualDownloads.push({
+        course: failure.course,
+        lesson: lessonTitle ?? failure.title,
+        title: fileName ?? failure.title,
+        url: matched?.url ?? null,
+        kind: 'Skool upload',
+        reason: `${failure.reason} — download on Skool`,
+      });
+    }
+  } else {
+    // Flag Skool-hosted uploaded files so the user knows to re-run with --resources or grab them on Skool.
+    const seenUploads = new Set<string>();
+    for (const item of allItems) {
+      if (!item.hasAccess) continue;
+      for (const r of item.resources ?? []) {
+        if (r.url || !r.fileId || seenUploads.has(r.fileId)) continue;
+        seenUploads.add(r.fileId);
+        manualDownloads.push({
+          course: item.course ?? 'Uncategorized',
+          lesson: item.title,
+          title: r.fileName ?? r.title,
+          url: item.url,
+          kind: 'Skool upload',
+          reason: 'uploaded to Skool — re-run with --resources or download on Skool',
+        });
+      }
+    }
+  }
+
+  let externalCounts: ExternalResourceCounts | undefined;
+  if (externalResources) {
+    const ext = await saveExternalResources(outDir, allItems, {
+      fetchImpl: externalFetch,
+      onExternal,
+    });
+    manualDownloads.push(...ext.manual);
+    if (ext.counts.saved > 0 || ext.counts.existing > 0 || manualDownloads.length > 0) {
+      externalCounts = { ...ext.counts, manual: manualDownloads.length };
+    }
+    try {
+      await writeManualDownloadsReport(outDir, slug, manualDownloads);
+    } catch (error) {
+      problems.push({ outcome: 'failed', course: '-', title: 'MANUAL_DOWNLOADS.md', reason: `could not write manual downloads report: ${errorMessage(error)}` });
+    }
+  }
+
+  try {
+    await writeLessonFilesIndex(outDir, slug, allItems, manualDownloads);
+  } catch (error) {
+    problems.push({ outcome: 'failed', course: '-', title: 'resources/.lessons.json', reason: `could not write the lesson files index: ${errorMessage(error)}` });
   }
 
   await removeEmptyLegacyDirs(outDir, courses.map((c) => c.title));
@@ -349,7 +424,17 @@ export async function syncClassroom(options: SyncOptions): Promise<SyncSummary> 
   }
 
   db.markSynced(slug);
-  return { counts, problems, totalWords, videos: videoCounts, resources: resourceCounts, playbooks: playbookCounts, coverage };
+  return {
+    counts,
+    problems,
+    totalWords,
+    videos: videoCounts,
+    resources: resourceCounts,
+    external: externalCounts,
+    manualDownloads: manualDownloads.length > 0 ? manualDownloads : undefined,
+    playbooks: playbookCounts,
+    coverage,
+  };
 }
 
 /** Move a lesson's transcript and video from the pre-0.5 flat layout into the classroom layout. */

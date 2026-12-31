@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { basename, extname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { slugify } from '../store/markdown.js';
 
@@ -8,6 +8,8 @@ import { slugify } from '../store/markdown.js';
 const PAGE = readFileSync(new URL('./page.html', import.meta.url), 'utf-8');
 
 interface Row { [key: string]: unknown }
+
+const MIME: Record<string, string> = { '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.csv': 'text/plain; charset=utf-8' };
 
 export interface LibraryOptions {
   dbFile: string;
@@ -92,6 +94,19 @@ export function startLibrary({ dbFile, outRoot, port }: LibraryOptions): Promise
   const fileFor = (row: Row, kind: string, ext: string): string | null =>
     findLessonFile(dirsFor(String(row.community)), kind, ext, row.course as string | null, Number(row.position), String(row.title), (row.section as string | null) ?? null);
   const videoFor = (row: Row) => fileFor(row, 'videos', 'mp4');
+  // A lesson's templates and attachments, as sync last saw them (resources/.lessons.json), with the
+  // absolute path of each one on disk. Paths are checked to stay inside the sync folder.
+  const filesFor = (row: Row): Array<Row & { path: string | null }> => {
+    for (const dir of dirsFor(String(row.community))) {
+      let index: Record<string, Row[]>;
+      try { index = JSON.parse(readFileSync(join(dir, 'resources', '.lessons.json'), 'utf-8')); } catch { continue; }
+      return (index[String(row.id)] ?? []).map((f) => {
+        const path = typeof f.file === 'string' ? resolve(dir, f.file) : null;
+        return { ...f, path: path && path.startsWith(resolve(dir) + sep) && existsSync(path) ? path : null };
+      });
+    }
+    return [];
+  };
   const playbookFor = (row: Row) => fileFor(row, 'playbooks', 'pdf');
 
   const routes: Record<string, (q: URLSearchParams) => unknown> = {
@@ -112,7 +127,9 @@ export function startLibrary({ dbFile, outRoot, port }: LibraryOptions): Promise
     },
     '/api/item': (q) => {
       const row = lessonRow(q.get('id') ?? '');
-      return row ? { ...row, has_video: videoFor(row) !== null, has_playbook: playbookFor(row) !== null } : null;
+      if (!row) return null;
+      const files = filesFor(row).map(({ path, file: _file, ...f }) => ({ ...f, saved: path !== null, name: path && basename(path) }));
+      return { ...row, has_video: videoFor(row) !== null, has_playbook: playbookFor(row) !== null, files };
     },
     '/api/search': (q) => {
       const term = (q.get('q') ?? '').trim();
@@ -161,6 +178,23 @@ export function startLibrary({ dbFile, outRoot, port }: LibraryOptions): Promise
         return;
       }
       res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': statSync(path).size });
+      createReadStream(path).pipe(res);
+      return;
+    }
+
+    if (url.pathname === '/file') {
+      const row = lessonRow(url.searchParams.get('id') ?? '');
+      const path = row && filesFor(row)[Number(url.searchParams.get('n'))]?.path;
+      if (!path) {
+        res.writeHead(404).end();
+        return;
+      }
+      // Browsers show PDFs and images inline; anything else downloads under its real name.
+      const type = MIME[extname(path).toLowerCase()];
+      res.writeHead(200, {
+        'content-type': type ?? 'application/octet-stream', 'content-length': statSync(path).size,
+        'x-content-type-options': 'nosniff', 'content-disposition': `${type ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(basename(path))}`,
+      });
       createReadStream(path).pipe(res);
       return;
     }

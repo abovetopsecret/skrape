@@ -207,6 +207,22 @@ impl Library {
         self.file_for(row, "playbooks", "pdf")
     }
 
+    /// A lesson's templates and attachments as sync last saw them (resources/.lessons.json), each
+    /// with its path on disk when it's there. Paths must stay inside the sync folder.
+    fn files_for(&self, row: &Map<String, Value>) -> Vec<(Map<String, Value>, Option<PathBuf>)> {
+        let (Some(community), Some(id)) = (row.get("community").and_then(Value::as_str), row.get("id").and_then(Value::as_str)) else { return vec![] };
+        for dir in self.dirs_for(community) {
+            let Ok(text) = std::fs::read_to_string(dir.join("resources").join(".lessons.json")) else { continue };
+            let Ok(Value::Object(index)) = serde_json::from_str::<Value>(&text) else { continue };
+            let root = dir.canonicalize().unwrap_or(dir.clone());
+            return index.get(id).and_then(Value::as_array).into_iter().flatten().filter_map(|f| f.as_object().cloned()).map(|f| {
+                let path = f.get("file").and_then(Value::as_str).and_then(|rel| dir.join(rel).canonicalize().ok()).filter(|p| p.starts_with(&root) && p.is_file());
+                (f, path)
+            }).collect();
+        }
+        vec![]
+    }
+
     fn lesson(&self, id: &str) -> Option<Map<String, Value>> {
         // `resources` arrived in 0.3.0; an older db just lacks the column.
         let has_resources = self.rows("PRAGMA table_info(items)", &[]).iter().any(|c| c["name"] == "resources");
@@ -356,6 +372,13 @@ fn handle(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
             let has_playbook = library.playbook_for(&row).is_some();
             row.insert("has_video".into(), json!(has_video));
             row.insert("has_playbook".into(), json!(has_playbook));
+            let files: Vec<Value> = library.files_for(&row).into_iter().map(|(mut f, path)| {
+                f.remove("file");
+                f.insert("saved".into(), json!(path.is_some()));
+                f.insert("name".into(), json!(path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())));
+                Value::Object(f)
+            }).collect();
+            row.insert("files".into(), Value::Array(files));
             json_response(Value::Object(row))
         }
         "/api/search" => json_response(library.search(&query_param(uri, "q"))),
@@ -394,6 +417,16 @@ fn main() {
                 .min_inner_size(420.0, 520.0)
                 .background_color(tauri::webview::Color(4, 6, 4, 255))
                 .on_navigation(|url| {
+                    // A saved lesson file opens in its own app (Numbers, Preview, ...), and the library stays put.
+                    if url.path() == "/file" {
+                        let param = |key: &str| url.query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.into_owned()).unwrap_or_default();
+                        let library = Library::open();
+                        let path = library.lesson(&param("id")).and_then(|row| param("n").parse::<usize>().ok().and_then(|n| library.files_for(&row).into_iter().nth(n)).and_then(|(_, p)| p));
+                        if let Some(path) = path {
+                            open_external(&path.to_string_lossy());
+                        }
+                        return false;
+                    }
                     if matches!(url.scheme(), "http" | "https") {
                         open_external(url.as_str());
                         return false;
@@ -454,6 +487,38 @@ mod tests {
     #[test]
     fn playbook_text_matches_the_cli() {
         assert_eq!(playbook_text(r#"{"type":"x","takeaways":["Anchor the price"],"n":{"tone":"warn","text":"b"}}"#), "Anchor the price b");
+    }
+
+    #[test]
+    fn lists_lesson_files_and_keeps_them_inside_the_sync_folder() {
+        let home = std::env::temp_dir().join(format!("skrape-files-test-{}", std::process::id()));
+        let out = home.join("skrape").join("demo");
+        std::fs::create_dir_all(home.join(".skool-skrape")).unwrap();
+        std::fs::create_dir_all(out.join("resources").join("offers")).unwrap();
+        std::fs::write(out.join("resources").join("offers").join("Pricing.xlsx"), b"x").unwrap();
+        std::fs::write(home.join("secret.txt"), b"nope").unwrap();
+        std::fs::write(out.join("resources").join(".lessons.json"), json!({ "demo:lesson:l1": [
+            { "title": "Template", "kind": "Google Sheet", "url": "https://docs.google.com/x", "file": "resources/offers/Pricing.xlsx", "reason": null },
+            { "title": "Plan", "kind": "Notion", "url": "https://www.notion.so/x", "file": null, "reason": "open and duplicate manually" },
+            { "title": "Sneaky", "kind": "Direct file", "url": null, "file": "../../secret.txt", "reason": null },
+        ] }).to_string()).unwrap();
+        let db = Connection::open(home.join(".skool-skrape").join("skool.db")).unwrap();
+        db.execute_batch("CREATE TABLE communities (slug TEXT, name TEXT, out_dir TEXT);
+            CREATE TABLE items (id TEXT, community TEXT, type TEXT, course TEXT, section TEXT, position INT, title TEXT, url TEXT, duration_ms INT, body_text TEXT, resources TEXT);
+            CREATE TABLE transcripts (item_id TEXT, status TEXT, reason TEXT, text TEXT, word_count INT, source_url TEXT);
+            INSERT INTO communities VALUES ('demo', 'demo', NULL);
+            INSERT INTO items VALUES ('demo:lesson:l1', 'demo', 'lesson', 'Offers', NULL, 0, 'Pricing', 'https://www.skool.com/demo', 0, NULL, NULL);").unwrap();
+        drop(db);
+        std::env::set_var("HOME", &home);
+
+        let res = handle(&Request::builder().uri("skrape://localhost/api/item?id=demo%3Alesson%3Al1").body(vec![]).unwrap());
+        let item: Value = serde_json::from_slice(res.body()).unwrap();
+        let files = item["files"].as_array().unwrap();
+        let got: Vec<(&str, bool)> = files.iter().map(|f| (f["title"].as_str().unwrap(), f["saved"].as_bool().unwrap())).collect();
+        assert_eq!(got, [("Template", true), ("Plan", false), ("Sneaky", false)]);
+        assert_eq!(files[0]["name"], "Pricing.xlsx");
+        assert!(files[0].get("file").is_none());
+        std::fs::remove_dir_all(&home).ok();
     }
 
     #[test]

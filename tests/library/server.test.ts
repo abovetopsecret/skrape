@@ -42,6 +42,15 @@ describe('library server', () => {
     const json = join(dir, 'out', 'demo', '.playbooks', '01-offers', '01-module', '01-pricing-100.json');
     mkdirSync(dirname(json), { recursive: true });
     writeFileSync(json, JSON.stringify({ type: 'x', takeaways: ['Anchor the price to the outcome'] }));
+    // Lesson files as sync records them: one saved, one to grab by hand, one pointing outside the folder.
+    writeFileSync(join(dir, 'out', 'demo', 'secret.txt'), 'nope');
+    mkdirSync(join(dir, 'out', 'demo', 'resources', 'offers'), { recursive: true });
+    writeFileSync(join(dir, 'out', 'demo', 'resources', 'offers', 'Pricing.pdf'), '%PDF pricing');
+    writeFileSync(join(dir, 'out', 'demo', 'resources', '.lessons.json'), JSON.stringify({ 'demo:lesson:l1': [
+      { title: 'Pricing', kind: 'Skool upload', url: null, file: 'resources/offers/Pricing.pdf', reason: null },
+      { title: 'Plan', kind: 'Notion', url: 'https://www.notion.so/x', file: null, reason: 'Notion page/template — open and duplicate manually' },
+      { title: 'Sneaky', kind: 'Direct file', url: null, file: '../demo/../../skool.db', reason: null },
+    ] }));
     ({ server, url } = await startLibrary({ dbFile: join(dir, 'skool.db'), outRoot: join(dir, 'out'), port: 0 }));
   });
   afterAll(() => { server.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -76,6 +85,17 @@ describe('library server', () => {
     const hits = await (await fetch(`${url}api/search?q=anchor+the+price`)).json();
     expect(hits).toEqual([expect.objectContaining({ id: 'demo:lesson:l1', snippet: expect.stringContaining('Anchor the price') })]);
     expect((await fetch(`${url}playbook?id=${encodeURIComponent('elsewhere:lesson:l2')}`)).status).toBe(404);
+  });
+
+  it('lists lesson files and serves only the saved ones inside the sync folder', async () => {
+    const item = await (await fetch(`${url}api/item?id=${encodeURIComponent('demo:lesson:l1')}`)).json();
+    expect(item.files.map((f: { title: string; saved: boolean }) => [f.title, f.saved])).toEqual([['Pricing', true], ['Plan', false], ['Sneaky', false]]);
+    expect(item.files[0].file).toBeUndefined();
+    const id = encodeURIComponent('demo:lesson:l1');
+    const res = await fetch(`${url}file?id=${id}&n=0`);
+    expect(res.headers.get('content-type')).toBe('application/pdf');
+    expect(await res.text()).toBe('%PDF pricing');
+    for (const n of [1, 2, 9]) expect((await fetch(`${url}file?id=${id}&n=${n}`)).status).toBe(404);
   });
 
   it('serves byte ranges so the player can seek', async () => {

@@ -60,8 +60,26 @@ export function formatSummary(summary: SyncSummary, outDir: string, paint: Paint
   if (videoLine) lines.push(`  ${paint('dim', '▸')} ${'videos'.padEnd(14)} ${videoLine}`);
   const r = summary.resources;
   if (r) lines.push(`  ${paint('dim', '▸')} ${'attachments'.padEnd(14)} ${r.ok} saved · ${r.skip} already on disk · ${r.fail} failed`);
+  const ext = summary.external;
+  if (ext) {
+    const parts = [`${ext.saved} saved`, `${ext.existing} already on disk`];
+    if (ext.manual > 0) parts.push(`${ext.manual} manual dl (see MANUAL_DOWNLOADS.md)`);
+    lines.push(`  ${paint('dim', '▸')} ${'linked files'.padEnd(14)} ${parts.join(' · ')}`);
+  }
   const p = summary.playbooks;
   if (p) lines.push(`  ${paint('dim', '▸')} ${'playbooks'.padEnd(14)} ${p.made} written · ${p.existing} already on disk · ${p.failed.length} failed`);
+
+  const manual = summary.manualDownloads ?? [];
+  if (manual.length > 0) {
+    lines.push('', paint('bold', `Manual downloads needed (${manual.length}) — full list in MANUAL_DOWNLOADS.md`));
+    for (const item of manual.slice(0, 12)) {
+      lines.push(`  ${paint('yellow', '⚠')} ${item.course} › ${item.lesson} · ${item.title}  ${paint('dim', `${item.kind}: ${item.reason}`)}`);
+      if (item.url) lines.push(`    ${paint('dim', item.url)}`);
+    }
+    if (manual.length > 12) {
+      lines.push(`  ${paint('dim', `… and ${manual.length - 12} more in MANUAL_DOWNLOADS.md`)}`);
+    }
+  }
 
   if (summary.problems.length > 0) {
     lines.push('', paint('bold', `Needs attention (${summary.problems.length})`));

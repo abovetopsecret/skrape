@@ -101,7 +101,8 @@ export async function runGuidedFlow(): Promise<void> {
     hasYtDlp,
 
     runSync: async (slug, outDir, onProgress, videos, playbooks) =>
-      syncClassroom({ slug, outDir, db, fetcher: lifecycle.getFetcher(), concurrency: 4, videos, playbooks: playbooks ? {} : undefined, onProgress }),
+      syncClassroom({ slug, outDir, db, fetcher: lifecycle.getFetcher(), concurrency: 4, videos,
+        signFile: (fileId) => lifecycle.signFile(fileId), playbooks: playbooks ? {} : undefined, onProgress }),
   };
 
   const { waitUntilExit } = render(React.createElement(App, { controllers }));

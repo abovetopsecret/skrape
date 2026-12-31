@@ -87,8 +87,9 @@ From the terminal instead:
 
 Opens a local web library of everything you've synced, in your browser:
 read each lesson's playbook (or switch to its transcript), search every
-playbook and transcript at once, and play downloaded videos with the
-transcript alongside. Click a timestamp to jump the video
+playbook and transcript at once, see each lesson's files (open the saved
+ones, or the link and what to do for the ones to grab by hand), and play
+downloaded videos with the transcript alongside. Click a timestamp to jump the video
 there. It runs on `127.0.0.1` only and never uploads anything. Ctrl+C stops it.
 
 ### Downloading videos
@@ -159,10 +160,13 @@ run the command.
   only you interact with.
 - Doesn't download videos unless you ask it to (`--videos`, or **Transcripts + videos**
   in the guided flow).
-- Doesn't download lesson attachments unless you ask it to (`--resources`). With it,
-  files uploaded to Skool land in `resources/<course>/`, once each, and re-runs only fetch
-  new ones. Attachments that are links (Google Docs, etc.) are listed in `resources/LINKS.md`.
-  Downloads are spaced out because Skool starts refusing after a couple hundred quick ones.
+- Lesson files: templates linked in a lesson (public Google Sheets, Docs, Slides,
+  Drive and direct file links) download to `resources/<course>/` on every sync (turn off
+  with `--no-external`). Files uploaded to Skool (PDFs, zips…) download too in the guided
+  flow; from the command line, add `--resources`. Downloads are spaced out because Skool
+  starts refusing after a couple hundred quick ones. Anything skrape can't fetch (private
+  docs, Notion, Canva, Drive folders) is listed in `MANUAL_DOWNLOADS.md` with its lesson,
+  link and what to do, and shown on the lesson in the library.
 - Doesn't transcribe video hosts it doesn't recognize. Those lessons show up
   in the summary as not transcribed, with a reason.
 
