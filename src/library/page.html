@@ -19,6 +19,8 @@ body::after {
   content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 50;
   background: repeating-linear-gradient(0deg, rgba(0,0,0,.16) 0 1px, transparent 1px 3px), radial-gradient(ellipse at center, transparent 60%, rgba(0,0,0,.5) 100%);
 }
+/* The CRT lines stay off the printed page while a playbook is open. */
+body.paper::after { display: none; }
 ::selection { background: var(--phos); color: #000; }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
 a { color: var(--phos); }
@@ -68,6 +70,8 @@ h1 { font: 44px/1.02 "VT323", var(--mono); color: var(--phos); text-shadow: 0 0 
 .tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 22px; }
 .btn { border: 1px solid var(--ink-3); color: var(--ink-2); padding: 4px 10px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; text-decoration: none; }
 .btn:hover, .btn.on { color: var(--phos); border-color: var(--phos); }
+.pdf { margin: 0 0 18px; }
+.pdf iframe { width: 100%; height: calc(100vh - 150px); min-height: 420px; display: block; border: 1px solid var(--line); background: #fff; }
 .player { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 10px 0; margin: 0 0 14px; }
 .player video { width: 100%; max-height: 42vh; display: block; background: #000; border: 1px solid var(--line); }
 .res { border: 1px solid var(--line); background: var(--bg-2); padding: 12px 16px; margin-bottom: 22px; }
@@ -140,7 +144,7 @@ mark { background: var(--amber); color: #000; padding: 0 2px; }
   <header>
     <button class="menu" id="menu" aria-label="Lessons"><svg width="18" height="14" viewBox="0 0 18 14" fill="currentColor" aria-hidden="true"><rect y="0" width="18" height="2"/><rect y="6" width="18" height="2"/><rect y="12" width="18" height="2"/></svg></button>
     <a class="logo" href="#/">skrape<small>library</small></a>
-    <label class="search"><span>›</span><input id="q" type="search" placeholder="search every transcript" autocomplete="off" spellcheck="false" aria-label="Search transcripts"><kbd>/</kbd></label>
+    <label class="search"><span>›</span><input id="q" type="search" placeholder="search transcripts and playbooks" autocomplete="off" spellcheck="false" aria-label="Search transcripts"><kbd>/</kbd></label>
     <div class="stats" id="stats"></div>
   </header>
   <nav id="nav" aria-label="Library"></nav>
@@ -163,7 +167,7 @@ let library = [], flat = [], current = null;
 const fmtNum = (n) => Number(n || 0).toLocaleString('en-US');
 const fmtTime = (min) => min < 60 ? Math.round(min) + 'm' : Math.floor(min / 60) + 'h ' + Math.round(min % 60) + 'm';
 const courseKey = (it) => it.community + '\u0000' + (it.course ?? 'Uncategorized');
-const glyph = (it) => !it.has_access ? ['bad', '⊘', 'locked'] : it.has_video ? ['vid', '►', 'video + transcript'] : it.status === 'ok' ? ['ok', '✓', 'transcript'] : ['no', '·', it.status === 'unavailable' ? 'no transcript' : 'no video'];
+const glyph = (it) => !it.has_access ? ['bad', '⊘', 'locked'] : it.has_video ? ['vid', '►', it.has_playbook ? 'video + playbook' : 'video + transcript'] : it.has_playbook ? ['ok', '▤', 'playbook'] : it.status === 'ok' ? ['ok', '✓', 'transcript'] : ['no', '·', it.status === 'unavailable' ? 'no transcript' : 'no video'];
 const hl = (html, q) => q ? html.replace(new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi'), '<mark>$1</mark>') : html;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 1400); }
 
@@ -237,7 +241,7 @@ function home() {
     '<div class="crumb">your library</div><div class="big">' + fmtTime(Math.max(0, watch - readMin)) + ' saved</div>' +
     '<p class="lede">' + fmtTime(watch) + ' of video you can read in about ' + fmtTime(readMin) + ' at ' + READ_WPM + ' words a minute.</p>' +
     '<div class="grid">' +
-      [['communities', library.length], ['courses', courses.length], ['lessons', flat.length], ['videos on disk', flat.filter((i) => i.has_video).length], ['words', fmtNum(words)], ['read', flat.filter((i) => read.has(i.id)).length + '/' + flat.length]]
+      [['communities', library.length], ['courses', courses.length], ['lessons', flat.length], ['playbooks', flat.filter((i) => i.has_playbook).length], ['videos on disk', flat.filter((i) => i.has_video).length], ['words', fmtNum(words)], ['read', flat.filter((i) => read.has(i.id)).length + '/' + flat.length]]
         .map(([k, v]) => '<div class="tile"><small>' + k + '</small><div>' + v + '</div></div>').join('') +
     '</div>' +
     (last ? '<div class="sec">pick up where you left off</div><div class="cards"><a class="card" href="#/l/' + encodeURIComponent(last.id) + '"><span class="n"><div>' + esc(last.title) + '</div><small>' + esc(last.course ?? '') + '</small></span><span class="btn">resume ›</span></a></div>' : '') +
@@ -286,19 +290,30 @@ async function lesson(id, q) {
     return '<p' + (t !== null ? ' data-t="' + t + '"' : '') + '>' + (m ? '<span class="ts" data-t="' + t + '">' + m[1] + ':' + m[2] + '</span>' : '') + body + '</p>';
   }).join('');
   const minutes = Math.round((it.duration_ms || 0) / 60000);
+  // Open on the playbook when there is one, unless a search hit is in the transcript.
+  const view = it.has_playbook && !(q && (it.text || '').toLowerCase().includes(q.toLowerCase())) ? 'playbook' : 'transcript';
   const missing = !it.text ? '<div class="note"><b>No transcript.</b> ' + esc(it.reason || it.status || (it.duration_ms ? 'Not fetched yet. Sync this community again to get it.' : 'This lesson has no video.')) + '</div>' : '';
   $('#main').innerHTML = '<div class="wrap">' +
     '<div class="crumb"><b>' + esc(it.community) + '</b> / ' + esc(it.course ?? '') + (it.section ? ' / ' + esc(it.section) : '') + '</div>' +
     '<h1>' + esc(it.title) + '</h1>' +
     '<div class="meta">' + (minutes ? '<span><b>' + minutes + ' min</b> to watch</span>' : '') + (it.word_count ? '<span><b>' + Math.max(1, Math.round(it.word_count / READ_WPM)) + ' min</b> to read</span><span><b>' + fmtNum(it.word_count) + '</b> words</span>' : '') + '</div>' +
-    '<div class="tools">' + (it.text ? '<button class="btn" id="copy">copy text</button>' : '') + (it.has_video ? '<button class="btn on" id="follow">follow video</button>' : '') + (it.url ? '<a class="btn" href="' + esc(it.url) + '" target="_blank" rel="noreferrer">open on skool ↗</a>' : '') + '</div>' +
+    '<div class="tools">' + (it.has_playbook ? '<button class="btn" data-view="playbook">playbook</button><button class="btn" data-view="transcript">transcript</button>' : '') + (it.text ? '<button class="btn" id="copy">copy text</button>' : '') + (it.has_video ? '<button class="btn on" id="follow">follow video</button>' : '') + (it.url ? '<a class="btn" href="' + esc(it.url) + '" target="_blank" rel="noreferrer">open on skool ↗</a>' : '') + '</div>' +
     (it.has_video ? '<div class="player"><video id="vid" controls preload="metadata" src="/video?id=' + encodeURIComponent(id) + '"></video></div>' : '') +
-    (it.body_text ? '<div class="desc">' + esc(it.body_text) + '</div>' : '') +
+    (it.has_playbook ? '<div class="pdf" id="pb"><iframe title="Playbook" src="/playbook?id=' + encodeURIComponent(id) + '#view=FitH&navpanes=0"></iframe></div>' : '') +
+    '<div id="txwrap">' + (it.body_text ? '<div class="desc">' + esc(it.body_text) + '</div>' : '') +
     resourcesHtml(it) +
-    missing + '<div class="tx' + (it.has_video ? ' seekable' : '') + '" id="tx">' + paras + '</div>' +
+    missing + '<div class="tx' + (it.has_video ? ' seekable' : '') + '" id="tx">' + paras + '</div></div>' +
     '<div class="pager">' + (prev ? '<a href="#/l/' + encodeURIComponent(prev.id) + '"><small>‹ previous</small>' + esc(prev.title) + '</a>' : '<span></span>') + (next ? '<a href="#/l/' + encodeURIComponent(next.id) + '" style="text-align:right"><small>next ›</small>' + esc(next.title) + '</a>' : '') + '</div>' +
     '</div>';
   $('#main').scrollTop = 0;
+  const show = (v) => {
+    if ($('#pb')) $('#pb').hidden = v !== 'playbook';
+    document.body.classList.toggle('paper', v === 'playbook' && Boolean($('#pb')));
+    $('#txwrap').hidden = v === 'playbook' && Boolean($('#pb'));
+    document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  };
+  show(view);
+  document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
   if (q) document.querySelector('#tx mark')?.scrollIntoView({ block: 'center' });
 
   $('#copy')?.addEventListener('click', () => navigator.clipboard.writeText('# ' + it.title + '\n\n' + it.text).then(() => toast('copied')));
@@ -328,7 +343,7 @@ async function search(q) {
   if ($('#q').value.trim() !== q) return;
   $('#main').innerHTML = '<div class="wrap"><div class="crumb">search</div><h1>' + hits.length + (hits.length === 60 ? '+' : '') + ' hit' + (hits.length === 1 ? '' : 's') + ' for “' + esc(q) + '”</h1>' +
     (hits.length ? hits.map((h) => '<a class="hit" href="#/l/' + encodeURIComponent(h.id) + '?q=' + encodeURIComponent(q) + '"><div class="ht">' + hl(esc(h.title), q) + '</div><p><span style="color:var(--amber)">' + esc(h.course ?? '') + '</span> · ' + hl(esc(h.snippet), q) + '</p></a>').join('')
-      : '<p class="lede">Nothing matches. Search looks through every lesson title and transcript.</p>') + '</div>';
+      : '<p class="lede">Nothing matches. Search looks through every lesson title, transcript and playbook.</p>') + '</div>';
   $('#main').scrollTop = 0;
 }
 $('#q').addEventListener('input', (e) => {
@@ -338,6 +353,7 @@ $('#q').addEventListener('input', (e) => {
 });
 
 function route() {
+  document.body.classList.remove('paper');
   const h = location.hash.slice(1);
   let m;
   if ((m = /^\/l\/([^?]+)(?:\?q=(.*))?$/.exec(h))) lesson(decodeURIComponent(m[1]), m[2] ? decodeURIComponent(m[2]) : '');

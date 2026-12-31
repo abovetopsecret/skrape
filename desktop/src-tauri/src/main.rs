@@ -53,17 +53,66 @@ pub fn slugify(text: &str) -> String {
     if cut.is_empty() { "untitled".into() } else { cut.into() }
 }
 
-fn find_video(dirs: &[PathBuf], course: Option<&str>, position: i64, title: &str) -> Option<PathBuf> {
-    for dir in dirs {
-        let dir = dir.join("videos").join(slugify(course.unwrap_or("uncategorized")));
-        for width in 2..=5 {
-            let path = dir.join(format!("{:0width$}-{}.mp4", position, slugify(title), width = width));
-            if path.exists() {
-                return Some(path);
+/// Every file under `root`, as `/`-separated paths relative to it.
+fn list_files(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                walk(&entry.path(), &rel, out);
+            } else {
+                out.push(rel);
             }
         }
     }
+    let mut out = vec![];
+    walk(root, "", &mut out);
+    out
+}
+
+/// Port of findLessonFile in src/library/server.ts: the lesson's `NN-title.ext` inside its course folder,
+/// in the classroom layout (NN-course/NN-module/NN-lesson) or the pre-0.5 flat one.
+#[allow(clippy::too_many_arguments)]
+fn find_lesson_file(listing: &mut dyn FnMut(&Path) -> Vec<String>, dirs: &[PathBuf], kind: &str, ext: &str, course: Option<&str>, section: Option<&str>, position: i64, title: &str) -> Option<PathBuf> {
+    let file = Regex::new(&format!(r"(^|/)\d+-{}\.{}$", slugify(title), ext)).ok()?;
+    let in_course = Regex::new(&format!(r"^(\d+-)?{}/", slugify(course.unwrap_or("uncategorized")))).ok()?;
+    let exact = Regex::new(&format!(r"^0*{position}-")).ok()?;
+    let numbered = Regex::new(r"^\d+-").ok()?;
+    // In the classroom layout the module folder tells apart two lessons with the same title in one course.
+    let module = slugify(section.unwrap_or(""));
+    let in_module = |rel: &str| {
+        let parts: Vec<&str> = rel.split('/').collect();
+        parts.len() < 3 || numbered.replace(parts[1], "") == module
+    };
+    for dir in dirs {
+        let root = dir.join(kind);
+        let hits: Vec<String> = listing(&root).into_iter().filter(|rel| file.is_match(rel) && in_course.is_match(rel) && in_module(rel)).collect();
+        // Two lessons can share a title; the one at this position wins.
+        let best = hits.iter().find(|rel| exact.is_match(rel.rsplit('/').next().unwrap_or(""))).or(hits.first());
+        if let Some(rel) = best {
+            return Some(root.join(rel));
+        }
+    }
     None
+}
+
+/// Port of playbookText in src/library/server.ts: every string in a playbook, to search.
+pub fn playbook_text(json: &str) -> String {
+    fn walk(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => out.push(s.clone()),
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            Value::Object(o) => o.iter().filter(|(k, _)| *k != "type" && *k != "tone").for_each(|(_, x)| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = vec![];
+    if let Ok(v) = serde_json::from_str::<Value>(json) {
+        walk(&v, &mut out);
+    }
+    out.join(" ")
 }
 
 /// Port of snippet in src/library/server.ts.
@@ -87,13 +136,15 @@ pub fn snippet(text: &str, query: &str, radius: usize) -> String {
 
 struct Library {
     db: Option<Connection>,
+    /// Folder listings, kept for this one request so a long lesson list doesn't re-read the disk per lesson.
+    listings: std::cell::RefCell<std::collections::HashMap<PathBuf, Vec<String>>>,
 }
 
 impl Library {
     fn open() -> Self {
         // Read-only, and reopened per request, so a sync running in the terminal is picked up live.
         let db = Connection::open_with_flags(db_file(), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok();
-        Library { db }
+        Library { db, listings: Default::default() }
     }
 
     fn rows(&self, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Vec<Map<String, Value>> {
@@ -133,14 +184,27 @@ impl Library {
         dirs
     }
 
-    fn video_for(&self, row: &Map<String, Value>) -> Option<PathBuf> {
+    fn file_for(&self, row: &Map<String, Value>, kind: &str, ext: &str) -> Option<PathBuf> {
         let community = row.get("community")?.as_str()?;
-        find_video(
+        let mut listing = |root: &Path| self.listings.borrow_mut().entry(root.to_path_buf()).or_insert_with(|| list_files(root)).clone();
+        find_lesson_file(
+            &mut listing,
             &self.dirs_for(community),
+            kind,
+            ext,
             row.get("course").and_then(Value::as_str),
+            row.get("section").and_then(Value::as_str),
             row.get("position").and_then(Value::as_i64).unwrap_or(0),
             row.get("title").and_then(Value::as_str).unwrap_or(""),
         )
+    }
+
+    fn video_for(&self, row: &Map<String, Value>) -> Option<PathBuf> {
+        self.file_for(row, "videos", "mp4")
+    }
+
+    fn playbook_for(&self, row: &Map<String, Value>) -> Option<PathBuf> {
+        self.file_for(row, "playbooks", "pdf")
     }
 
     fn lesson(&self, id: &str) -> Option<Map<String, Value>> {
@@ -166,7 +230,9 @@ impl Library {
         );
         for item in items.iter_mut() {
             let has_video = self.video_for(item).is_some();
+            let has_playbook = self.playbook_for(item).is_some();
             item.insert("has_video".into(), json!(has_video));
+            item.insert("has_playbook".into(), json!(has_playbook));
         }
         let out: Vec<Value> = communities
             .into_iter()
@@ -197,15 +263,35 @@ impl Library {
              LIMIT 60",
             &[&like],
         );
-        Value::Array(
-            rows.into_iter()
-                .map(|mut r| {
-                    let text = r.remove("text").and_then(|t| t.as_str().map(String::from)).unwrap_or_default();
-                    r.insert("snippet".into(), json!(snippet(&text, term, 90)));
-                    Value::Object(r)
-                })
-                .collect(),
-        )
+        let mut hits: Vec<Map<String, Value>> = rows
+            .into_iter()
+            .map(|mut r| {
+                let text = r.remove("text").and_then(|t| t.as_str().map(String::from)).unwrap_or_default();
+                r.insert("snippet".into(), json!(snippet(&text, term, 90)));
+                r
+            })
+            .collect();
+        // Playbooks live on disk, not in the db: match their text too, so a takeaway or step is findable.
+        let needle = term.to_lowercase();
+        for row in self.rows("SELECT id, community, course, section, position, title FROM items WHERE type = 'lesson' ORDER BY community, rowid", &[]) {
+            if hits.len() >= 60 {
+                break;
+            }
+            if hits.iter().any(|h| h.get("id") == row.get("id")) {
+                continue;
+            }
+            let Some(path) = self.file_for(&row, ".playbooks", "json") else { continue };
+            let text = playbook_text(&std::fs::read_to_string(path).unwrap_or_default());
+            if text.to_lowercase().contains(&needle) {
+                let mut hit = Map::new();
+                for key in ["id", "community", "course", "title"] {
+                    hit.insert(key.into(), row.get(key).cloned().unwrap_or(Value::Null));
+                }
+                hit.insert("snippet".into(), json!(snippet(&text, term, 90)));
+                hits.push(hit);
+            }
+        }
+        Value::Array(hits.into_iter().map(Value::Object).collect())
     }
 }
 
@@ -267,10 +353,16 @@ fn handle(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
         "/api/item" => {
             let Some(mut row) = library.lesson(&query_param(uri, "id")) else { return json_response(Value::Null) };
             let has_video = library.video_for(&row).is_some();
+            let has_playbook = library.playbook_for(&row).is_some();
             row.insert("has_video".into(), json!(has_video));
+            row.insert("has_playbook".into(), json!(has_playbook));
             json_response(Value::Object(row))
         }
         "/api/search" => json_response(library.search(&query_param(uri, "q"))),
+        "/playbook" => match library.lesson(&query_param(uri, "id")).and_then(|row| library.playbook_for(&row)).and_then(|p| std::fs::read(p).ok()) {
+            Some(bytes) => respond(StatusCode::OK, "application/pdf", bytes),
+            None => respond(StatusCode::NOT_FOUND, "text/plain", vec![]),
+        },
         "/video" => {
             let range = request.headers().get(header::RANGE).and_then(|v| v.to_str().ok());
             match library.lesson(&query_param(uri, "id")).and_then(|row| library.video_for(&row)) {
@@ -338,6 +430,30 @@ mod tests {
     #[test]
     fn snippet_matches_the_cli() {
         assert_eq!(snippet("[0:00] aaa needle bbb", "needle", 4), "…aaa needle bbb…");
+    }
+
+    #[test]
+    fn finds_lesson_files_in_both_layouts() {
+        let root = std::env::temp_dir().join(format!("skrape-find-{}", std::process::id()));
+        let new = root.join("playbooks/01-offers/02-module/03-pricing-100.pdf");
+        let twin = root.join("playbooks/01-offers/03-other-module/01-pricing-100.pdf");
+        let old = root.join("videos/offers/01-pricing-100.mp4");
+        for path in [&new, &twin, &old] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        let dirs = [root.clone()];
+        let mut listing = |p: &Path| list_files(p);
+        assert_eq!(find_lesson_file(&mut listing, &dirs, "playbooks", "pdf", Some("Offers"), Some("Module"), 9, "Pricing 100%"), Some(new));
+        assert_eq!(find_lesson_file(&mut listing, &dirs, "playbooks", "pdf", Some("Offers"), Some("Other Module"), 9, "Pricing 100%"), Some(twin));
+        assert_eq!(find_lesson_file(&mut listing, &dirs, "videos", "mp4", Some("Offers"), Some("Module"), 1, "Pricing 100%"), Some(old));
+        assert_eq!(find_lesson_file(&mut listing, &dirs, "videos", "mp4", Some("Other"), None, 1, "Pricing 100%"), None);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn playbook_text_matches_the_cli() {
+        assert_eq!(playbook_text(r#"{"type":"x","takeaways":["Anchor the price"],"n":{"tone":"warn","text":"b"}}"#), "Anchor the price b");
     }
 
     #[test]

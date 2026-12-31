@@ -132,7 +132,7 @@ a { color: var(--phos); }
 const delivery = {
   name: "skrape",
   tagline: "Read Skool courses instead of watching them. A short, designed playbook PDF for every lesson, laid out course by course and module by module just like the classroom.",
-  version: "0.5.0",
+  version: "0.5.1",
   date: "December 30, 2026",
   installURL: "https://skrape.abovetopsecret.ai/install",
   requires: "macOS or Linux, Node 22.13+ (the installer sets it up if you have Homebrew), a Skool community you belong to, Claude Code signed in for playbooks",
@@ -147,7 +147,7 @@ const delivery = {
   app: {
     url: "https://github.com/abovetopsecret/skrape/releases/latest/download/skrape-library-mac.dmg",
     label: "Download skrape library for Mac",
-    about: "Your skraped courses in their own window: search every transcript, read course by course, and watch downloaded videos with the transcript alongside. Reads what skrape saved on your Mac, nothing is uploaded. Apple Silicon and Intel, macOS 11+, 7 MB.",
+    about: "Your skraped courses in their own window: read each lesson's playbook, search every playbook and transcript, and watch downloaded videos with the transcript alongside. Reads what skrape saved on your Mac, nothing is uploaded. Apple Silicon and Intel, macOS 11+, 7 MB.",
     unsigned: [
       "Open the download and drag skrape library into Applications.",
       "Open it. macOS says it can't verify the app, because skrape isn't signed with an Apple developer certificate yet. Click Done.",
@@ -166,6 +166,7 @@ const delivery = {
     ["skrape login", "sign in again if your session expires"]
   ],
   changelog: [
+    ["0.5.1", "Dec 30, 2026", ["The library (app and skrape library) opens each lesson on its playbook, with a switch to the transcript. Search covers playbooks too, so a takeaway or step is findable.", "Fixed: the Mac app found videos only in the old folder layout. Update the app from the link above."]],
     ["0.5.0", "Dec 30, 2026", ["Playbooks: every lesson becomes a short, designed PDF with the point in two lines, the key numbers, takeaways, steps, tables and checklists, and timestamps that open the video at that moment. Claude writes them through your own Claude Code sign-in, no API key.", "Output follows the classroom: numbered course, module and lesson folders in Skool's order. Folders from earlier versions are moved into place on the next sync, not downloaded again.", "skrape playbooks <slug> writes any missing playbooks from transcripts already on disk; skrape sync --no-playbooks keeps transcripts only."]],
     ["0.4.1", "Nov 23, 2026", ["Closing the sign-in window on a Mac no longer leaves skrape login stuck. It closes the browser and tells you to sign in again."]],
     ["0.4.0", "Nov 21, 2026", ["Every sync is checked against Skool's own count of courses and lessons. The summary opens with Complete, INCOMPLETE or UNVERIFIED, names any locked course, and COVERAGE.md in the output folder lists every lesson not saved. An incomplete run exits with code 2, so scripts notice too.", "Save the files attached to lessons with --resources (PDFs, zips, worksheets). Links to outside docs are collected in resources/LINKS.md.", "Lessons with no video, or whose video has no transcript, still get a file, so nothing quietly drops out of the folder.", "A lapsed membership or expired sign-in is named plainly, with what to do next.", "skrape tells you once a day when a newer version is out."]],

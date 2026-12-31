@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { slugify } from '../store/markdown.js';
 
@@ -15,24 +15,53 @@ export interface LibraryOptions {
   port: number;
 }
 
+// Listing a big videos folder per lesson would be slow, so each folder is listed at most once a few seconds.
+const listings = new Map<string, { at: number; files: string[] }>();
+function listFiles(root: string): string[] {
+  const hit = listings.get(root);
+  if (hit && Date.now() - hit.at < 3000) return hit.files;
+  const files = existsSync(root) ? (readdirSync(root, { recursive: true }) as string[]).map((f) => f.split(sep).join('/')) : [];
+  listings.set(root, { at: Date.now(), files });
+  return files;
+}
+
 /**
- * Where sync put a lesson's video, checking each candidate community folder in order.
- * The db doesn't keep the folder numbering, so match the lesson's file name inside its course folder;
- * this finds both the classroom layout (NN-course/NN-module/NN-lesson) and the older flat one.
+ * Where sync put one of a lesson's files (kind: videos, playbooks or .playbooks), checking each candidate
+ * community folder in order. The db doesn't keep the folder numbering, so match the lesson's file name
+ * inside its course folder; this finds both the classroom layout (NN-course/NN-module/NN-lesson) and the
+ * pre-0.5 flat one.
  */
-export function findVideo(communityDirs: string[], course: string | null, position: number, title: string): string | null {
-  const courseSlug = slugify(course ?? 'uncategorized');
-  const file = new RegExp(`(^|/)\\d+-${slugify(title)}\\.mp4$`);
+export function findLessonFile(communityDirs: string[], kind: string, ext: string, course: string | null, position: number, title: string, section: string | null = null): string | null {
+  const file = new RegExp(`(^|/)\\d+-${slugify(title)}\\.${ext}$`);
+  const inCourse = new RegExp(`^(\\d+-)?${slugify(course ?? 'uncategorized')}/`);
+  // In the classroom layout the module folder tells apart two lessons with the same title in one course.
+  const inModule = (rel: string) => {
+    const parts = rel.split('/');
+    return parts.length < 3 || parts[1]!.replace(/^\d+-/, '') === slugify(section ?? '');
+  };
   for (const communityDir of communityDirs) {
-    const root = join(communityDir, 'videos');
-    if (!existsSync(root)) continue;
-    const hits = (readdirSync(root, { recursive: true }) as string[])
-      .filter((rel) => file.test(rel) && new RegExp(`^(\\d+-)?${courseSlug}/`).test(rel));
+    const root = join(communityDir, kind);
+    const hits = listFiles(root).filter((rel) => file.test(rel) && inCourse.test(rel) && inModule(rel));
     // Two lessons can share a title; the one at this position wins.
-    const exact = hits.find((rel) => new RegExp(`(^|/)0*${position}-`).test(rel.split('/').pop()!));
+    const exact = hits.find((rel) => new RegExp(`^0*${position}-`).test(rel.split('/').pop()!));
     if (hits.length) return join(root, exact ?? hits[0]!);
   }
   return null;
+}
+
+export const findVideo = (dirs: string[], course: string | null, position: number, title: string) =>
+  findLessonFile(dirs, 'videos', 'mp4', course, position, title);
+
+/** Every string in a playbook, as one block of text to search. */
+export function playbookText(json: string): string {
+  const out: string[] = [];
+  const walk = (v: unknown): void => {
+    if (typeof v === 'string') out.push(v);
+    else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === 'object') Object.entries(v).forEach(([k, x]) => k !== 'type' && k !== 'tone' && walk(x));
+  };
+  try { walk(JSON.parse(json)); } catch { return ''; }
+  return out.join(' ');
 }
 
 /** A short excerpt around the first hit, so search results show why they matched. */
@@ -60,8 +89,10 @@ export function startLibrary({ dbFile, outRoot, port }: LibraryOptions): Promise
     const recorded = hasOutDir ? all('SELECT out_dir FROM communities WHERE slug = ?', slug)[0]?.out_dir : null;
     return [...new Set([recorded, join(outRoot, slug)].filter((d): d is string => typeof d === 'string'))];
   };
-  const videoFor = (row: Row): string | null =>
-    findVideo(dirsFor(String(row.community)), row.course as string | null, Number(row.position), String(row.title));
+  const fileFor = (row: Row, kind: string, ext: string): string | null =>
+    findLessonFile(dirsFor(String(row.community)), kind, ext, row.course as string | null, Number(row.position), String(row.title), (row.section as string | null) ?? null);
+  const videoFor = (row: Row) => fileFor(row, 'videos', 'mp4');
+  const playbookFor = (row: Row) => fileFor(row, 'playbooks', 'pdf');
 
   const routes: Record<string, (q: URLSearchParams) => unknown> = {
     '/api/library': () => {
@@ -71,26 +102,40 @@ export function startLibrary({ dbFile, outRoot, port }: LibraryOptions): Promise
                 t.status, t.word_count
          FROM items i LEFT JOIN transcripts t ON t.item_id = i.id
          WHERE i.type = 'lesson' ORDER BY i.community, i.rowid`);
-      for (const item of items) item.has_video = videoFor(item) !== null;
+      for (const item of items) {
+        item.has_video = videoFor(item) !== null;
+        item.has_playbook = playbookFor(item) !== null;
+      }
       return communities
         .map((c) => ({ ...c, items: items.filter((i) => i.community === c.slug) }))
         .filter((c) => c.items.length > 0);
     },
     '/api/item': (q) => {
       const row = lessonRow(q.get('id') ?? '');
-      return row ? { ...row, has_video: videoFor(row) !== null } : null;
+      return row ? { ...row, has_video: videoFor(row) !== null, has_playbook: playbookFor(row) !== null } : null;
     },
     '/api/search': (q) => {
       const term = (q.get('q') ?? '').trim();
       if (term.length < 2) return [];
       const like = `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-      // ponytail: LIKE scan over every transcript; move to FTS5 if libraries get past ~10k lessons.
-      return all(
+      // ponytail: LIKE scan over every transcript, then a read of every playbook; move to FTS5 if libraries get past ~10k lessons.
+      const hits = all(
         `SELECT i.id, i.community, i.course, i.title, t.text
          FROM items i LEFT JOIN transcripts t ON t.item_id = i.id
          WHERE i.type = 'lesson' AND (i.title LIKE ?1 ESCAPE '\\' OR t.text LIKE ?1 ESCAPE '\\')
          LIMIT 60`, like,
-      ).map(({ text, ...rest }) => ({ ...rest, snippet: snippet(String(text ?? ''), term) }));
+      ).map(({ text, ...rest }): Row => ({ ...rest, snippet: snippet(String(text ?? ''), term) }));
+      // Playbooks live on disk, not in the db: match their text too, so a takeaway or step is findable.
+      const seen = new Set(hits.map((h) => h.id));
+      const needle = term.toLowerCase();
+      for (const row of all(`SELECT id, community, course, section, position, title FROM items WHERE type = 'lesson' ORDER BY community, rowid`)) {
+        if (hits.length >= 60) break;
+        if (seen.has(row.id)) continue;
+        const json = fileFor(row, '.playbooks', 'json');
+        const text = json ? playbookText(readFileSync(json, 'utf-8')) : '';
+        if (text.toLowerCase().includes(needle)) hits.push({ id: row.id, community: row.community, course: row.course, title: row.title, snippet: snippet(text, term) });
+      }
+      return hits;
     },
   };
 
@@ -105,6 +150,18 @@ export function startLibrary({ dbFile, outRoot, port }: LibraryOptions): Promise
 
     if (url.pathname === '/') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE);
+      return;
+    }
+
+    if (url.pathname === '/playbook') {
+      const row = lessonRow(url.searchParams.get('id') ?? '');
+      const path = row && playbookFor(row);
+      if (!path) {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': statSync(path).size });
+      createReadStream(path).pipe(res);
       return;
     }
 

@@ -86,8 +86,9 @@ From the terminal instead:
     skrape library
 
 Opens a local web library of everything you've synced, in your browser:
-search every transcript at once, read course by course, and play downloaded
-videos with the transcript alongside. Click a timestamp to jump the video
+read each lesson's playbook (or switch to its transcript), search every
+playbook and transcript at once, and play downloaded videos with the
+transcript alongside. Click a timestamp to jump the video
 there. It runs on `127.0.0.1` only and never uploads anything. Ctrl+C stops it.
 
 ### Downloading videos
